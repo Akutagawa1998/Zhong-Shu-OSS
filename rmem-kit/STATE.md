@@ -1,19 +1,20 @@
 # STATE — <project name>
-<!-- Hard cap: 120 lines. Detail belongs in threads/ and findings/. -->
+<!-- Budget: 120 lines; keep this file concise. -->
 
 ## Goal
-(2–4 sentences: the research question, the target venue/deadline if any, what "done" means.)
+Not configured. Define the research question and completion criteria from verified project sources.
 
-## Constraints & conventions
-- (compute, data, things that must not be touched, naming of experiment ids: E001, E002, …)
+## Constraints and operational state
+- Memory initialization does not authorize execution or enable automation.
+- Record canonical controller/owner, host holds, resource limits, and verification time here.
+- Use original experiment IDs; preserve configuration and evidence provenance.
 
 ## Thread index
-| slug | status | one-line state | key finding file |
+| slug | status | one-line state and next step | evidence |
 |---|---|---|---|
-| (example) baseline-repro | active | E003 matches paper within 0.4pt; next: seed sweep | findings/baseline.md |
 
-## Settled (do not re-litigate without new evidence)
-- (decision → ledger id or findings file)
+## Settled decisions
+No project decisions imported yet.
 
-## Open questions for the human
-- 
+## Open questions
+- Establish authoritative sources and import coverage before research takeover.

@@ -1,9 +1,11 @@
-# MAP — where things physically live
-<!-- One row per folder/host. Agents consult this instead of exploring the filesystem. -->
+# MAP — project locations and source authority
 
-| Location (abs path or host:path) | What is there | Primary tool used there | Linked? (`rmem link`) |
+| Location | Role / authority | Availability and observed time | New location after migration |
 |---|---|---|---|
-| /path/to/project-handoff | handoff snapshot: logs + updated files (to be inventoried) | ? | no |
 
-## Notes
-- Remote hosts cannot see this hub unless it is cloned there; see README "Remote servers".
+## Rules
+- One canonical writable memory hub; external folders are sources or artifacts.
+- Record source precedence and unresolved contradictions explicitly.
+- Relative locations resolve from this hub unless a row states otherwise.
+- Remote workers return artifacts, not competing writable hubs.
+- Claims and operating permissions are never inherited from another project.
