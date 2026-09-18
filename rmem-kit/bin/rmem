@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""rmem — a tool-neutral research memory CLI shared by Claude Code, Codex and humans.
+
+Stdlib only. All state lives as plain files in one "hub" directory:
+  STATE.md        global goal + thread index (always read, hard line cap)
+  threads/*.md    one file per research thread; written only by the claim holder
+  ledger.jsonl    append-only event log (experiments, runs, claims); written only by this script
+  findings/*.md   consolidated knowledge
+  journal/*.md    per-day, per-agent raw notes (never read by default)
+  claims/<slug>/  atomic lock directories
+  runs/           captured stdout/stderr of experiments (gitignored)
+"""
+import argparse, datetime as dt, fcntl, json, os, re, socket, subprocess, sys, time
+from pathlib import Path
+
+STATE_MAX_LINES = 120
+THREAD_MAX_LINES = 80
+STALE_CLAIM_HOURS = 12
+
+
+# ---------- locating things ----------
+def find_hub() -> Path:
+    # WHY: env var first so a remote server / odd cwd can always be pinned explicitly.
+    if os.environ.get("RMEM_HUB"):
+        return Path(os.environ["RMEM_HUB"]).expanduser().resolve()
+    cur = Path.cwd().resolve()
+    for d in [cur, *cur.parents]:
+        if (d / ".rmem").is_file():  # pointer file written by `rmem link`
+            return Path((d / ".rmem").read_text().strip()).expanduser().resolve()
+        if (d / "STATE.md").is_file() and (d / "ledger.jsonl").exists():
+            return d  # we are inside the hub itself
+    sys.exit("rmem: no hub found. Set RMEM_HUB, or run `rmem link <project_dir>` from the hub.")
+
+
+def agent_name(cli):
+    if cli:
+        return cli
+    if os.environ.get("RMEM_AGENT"):
+        return os.environ["RMEM_AGENT"]
+    if os.environ.get("CLAUDECODE"):
+        return "claude"
+    if any(k.startswith("CODEX_") for k in os.environ):
+        return "codex"
+    return "human"
+
+
+def git_head(path: Path):
+    try:
+        out = subprocess.run(["git", "-C", str(path), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or None
+    except Exception:
+        return None
+
+
+def now() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+# ---------- ledger ----------
+def append_event(hub: Path, ev: dict) -> None:
+    ev = {"ts": now(), **ev, "host": socket.gethostname(), "cwd": str(Path.cwd())}
+    line = json.dumps(ev, ensure_ascii=False)
+    with open(hub / "ledger.jsonl", "a", encoding="utf-8") as f:
+        # WHY: two agents may log at the same instant; flock makes each line atomic.
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(line + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def read_events(hub: Path) -> list:
+    p = hub / "ledger.jsonl"
+    if not p.exists():
+        return []
+    out = []
+    for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            out.append({"ts": "?", "kind": "CORRUPT", "note": f"line {i} is not valid JSON"})
+    return out
+
+
+def fmt_event(e: dict) -> str:
+    bits = [e.get("ts", "?")[:16], e.get("agent", "?"), e.get("kind", "?")]
+    for k in ("id", "thread", "status"):
+        if e.get(k):
+            bits.append(f"{k}={e[k]}")
+    if e.get("metrics"):
+        bits.append(" ".join(f"{k}={v}" for k, v in e["metrics"].items()))
+    if e.get("commit"):
+        bits.append(f"@{e['commit']}")
+    if e.get("note"):
+        bits.append("— " + e["note"])
+    return " | ".join(bits)
+
+
+# ---------- claims ----------
+def claim_info(hub: Path) -> dict:
+    info = {}
+    for d in sorted((hub / "claims").glob("*/")):
+        meta = d / "meta.json"
+        if meta.exists():
+            info[d.name] = json.loads(meta.read_text())
+    return info
+
+
+def hours_since(ts: str) -> float:
+    return (dt.datetime.now().astimezone() - dt.datetime.fromisoformat(ts)).total_seconds() / 3600
+
+
+# ---------- commands ----------
+def cmd_status(a):
+    hub = find_hub()
+    print(f"# rmem hub: {hub}\n")
+    print((hub / "STATE.md").read_text(encoding="utf-8").rstrip())
+    claims = claim_info(hub)
+    print("\n## Threads")
+    threads = sorted((hub / "threads").glob("*.md"))
+    if not threads:
+        print("(none yet — `rmem claim <slug>` creates one)")
+    for t in threads:
+        c = claims.get(t.stem)
+        owner = f"CLAIMED by {c['agent']} since {c['ts'][:16]}" if c else "free"
+        if c and hours_since(c["ts"]) > STALE_CLAIM_HOURS:
+            owner += "  [STALE?]"
+        print(f"- {t.stem}: {owner}")
+    evs = [e for e in read_events(hub) if e.get("kind") != "run"][-a.n:]
+    print(f"\n## Last {len(evs)} ledger events")
+    for e in evs:
+        print("- " + fmt_event(e))
+    if a.thread:
+        p = hub / "threads" / f"{a.thread}.md"
+        print(f"\n## threads/{a.thread}.md\n" + (p.read_text(encoding="utf-8") if p.exists() else "(missing)"))
+
+
+def cmd_log(a):
+    hub = find_hub()
+    metrics = {}
+    for m in a.metric or []:
+        k, _, v = m.partition("=")
+        try:
+            metrics[k] = float(v)
+        except ValueError:
+            metrics[k] = v
+    ev = {"agent": agent_name(a.agent), "kind": a.kind, "id": a.id, "thread": a.thread,
+          "status": a.status, "hyp": a.hyp, "metrics": metrics or None,
+          "commit": a.commit or git_head(Path.cwd()), "where": a.where, "note": a.note}
+    ev = {k: v for k, v in ev.items() if v is not None}
+    append_event(hub, ev)
+    print("logged: " + fmt_event(ev))
+
+
+def cmd_recent(a):
+    evs = read_events(find_hub())
+    if a.kind:
+        evs = [e for e in evs if e.get("kind") == a.kind]
+    if a.thread:
+        evs = [e for e in evs if e.get("thread") == a.thread]
+    if a.grep:
+        rx = re.compile(a.grep, re.I)
+        evs = [e for e in evs if rx.search(json.dumps(e, ensure_ascii=False))]
+    for e in evs[-a.n:]:
+        print(fmt_event(e))
+
+
+THREAD_TEMPLATE = """# Thread: {slug}
+
+## Question / hypothesis
+(one or two sentences — what result would change your mind?)
+
+## Plan
+1.
+
+## Next step
+(the single next action; update whenever it changes)
+
+## Results so far
+(one line per experiment id, pointing at the ledger; no raw logs here)
+
+## Dead ends
+(what was tried and why it failed — so nobody repeats it)
+"""
+
+
+def cmd_claim(a):
+    hub, who = find_hub(), agent_name(a.agent)
+    d = hub / "claims" / a.slug
+    try:
+        d.mkdir(parents=True)  # WHY: mkdir is atomic — exactly one of two racing agents succeeds.
+    except FileExistsError:
+        meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
+        if meta.get("agent") == who and not a.force:
+            print(f"already yours: {a.slug}")
+            return
+        if not a.force:
+            sys.exit(f"rmem: '{a.slug}' is claimed by {meta.get('agent', '?')} since {meta.get('ts', '?')}. "
+                     "Pick another thread, or ask the human before using --force.")
+    (d / "meta.json").write_text(json.dumps({"agent": who, "ts": now(), "note": a.note or ""}))
+    t = hub / "threads" / f"{a.slug}.md"
+    if not t.exists():
+        t.write_text(THREAD_TEMPLATE.format(slug=a.slug), encoding="utf-8")
+    append_event(hub, {"agent": who, "kind": "claim", "thread": a.slug, "note": a.note})
+    print(f"claimed {a.slug} → edit {t}")
+
+
+def cmd_release(a):
+    hub, who = find_hub(), agent_name(a.agent)
+    d = hub / "claims" / a.slug
+    if not d.exists():
+        sys.exit(f"rmem: no claim on '{a.slug}'")
+    meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
+    if meta.get("agent") not in (who, None) and not a.force:
+        sys.exit(f"rmem: '{a.slug}' belongs to {meta.get('agent')}; use --force only with human approval.")
+    for f in d.iterdir():
+        f.unlink()
+    d.rmdir()
+    append_event(hub, {"agent": who, "kind": "release", "thread": a.slug, "note": a.note})
+    print(f"released {a.slug}")
+
+
+def cmd_note(a):
+    hub, who = find_hub(), agent_name(a.agent)
+    p = hub / "journal" / f"{dt.date.today().isoformat()}-{who}.md"
+    with open(p, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(f"- {dt.datetime.now().strftime('%H:%M')} {a.text}\n")
+    print(f"noted → {p.name}")
+
+
+def cmd_run(a):
+    """Run an experiment with ALL output captured to a file; print only a bounded digest."""
+    hub, who = find_hub(), agent_name(a.agent)
+    cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    if not cmd:
+        sys.exit("usage: rmem run --id E001 -- python train.py ...")
+    logdir = hub / "runs" / a.id
+    logdir.mkdir(parents=True, exist_ok=True)
+    logf = logdir / (dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ".log")
+    t0 = time.time()
+    with open(logf, "w") as out:
+        rc = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT).returncode
+    secs = round(time.time() - t0, 1)
+    lines = logf.read_text(errors="replace").splitlines()
+    rx = re.compile(a.grep)
+    hits = [l for l in lines if rx.search(l)][-a.max_lines:]
+    print(f"exit={rc} time={secs}s lines={len(lines)} log={logf}")
+    if hits:
+        print("--- metric lines ---\n" + "\n".join(hits))
+    if rc != 0:
+        print(f"--- last {a.tail} lines (failed) ---\n" + "\n".join(lines[-a.tail:]))
+    append_event(hub, {"agent": who, "kind": "run", "id": a.id, "thread": a.thread,
+                       "status": "ok" if rc == 0 else "crash", "secs": secs,
+                       "commit": git_head(Path.cwd()), "log": str(logf), "argv": cmd})
+    sys.exit(rc)
+
+
+def cmd_check(a):
+    hub, problems = find_hub(), []
+    n = len((hub / "STATE.md").read_text(encoding="utf-8").splitlines())
+    if n > STATE_MAX_LINES:
+        problems.append(f"STATE.md has {n} lines (cap {STATE_MAX_LINES}) — move detail into threads/ or findings/")
+    for t in (hub / "threads").glob("*.md"):
+        n = len(t.read_text(encoding="utf-8").splitlines())
+        if n > THREAD_MAX_LINES:
+            problems.append(f"threads/{t.name} has {n} lines (cap {THREAD_MAX_LINES}) — consolidate into findings/")
+    for slug, c in claim_info(hub).items():
+        if hours_since(c["ts"]) > STALE_CLAIM_HOURS:
+            problems.append(f"claim '{slug}' by {c['agent']} is {hours_since(c['ts']):.0f}h old — stale?")
+    problems += [f"ledger: {e['note']}" for e in read_events(hub) if e.get("kind") == "CORRUPT"]
+    print("\n".join("! " + p for p in problems) if problems else "ok")
+    sys.exit(1 if problems else 0)
+
+
+BLOCK_START, BLOCK_END = "<!-- RMEM:START -->", "<!-- RMEM:END -->"
+
+
+def cmd_link(a):
+    """Point a project folder at this hub, for both Codex (AGENTS.md) and Claude Code (CLAUDE.md)."""
+    hub = find_hub()
+    proj = Path(a.project_dir).expanduser().resolve()
+    if not proj.is_dir():
+        sys.exit(f"rmem: {proj} is not a directory")
+    (proj / ".rmem").write_text(str(hub) + "\n")
+    rmem = hub / "bin" / "rmem"
+    block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n"
+             f"This folder is part of a research project whose memory lives in `{hub}`.\n"
+             f"Before doing anything else, run `{rmem} status` and follow `{hub}/AGENTS.md`.\n"
+             f"Never paste raw logs into the conversation; run experiments via `{rmem} run`.\n{BLOCK_END}\n")
+    agents = proj / "AGENTS.md"
+    text = agents.read_text(encoding="utf-8") if agents.exists() else ""
+    if BLOCK_START in text:  # idempotent: replace the old block instead of appending a second one
+        text = re.sub(re.escape(BLOCK_START) + r".*?" + re.escape(BLOCK_END) + r"\n?",
+                      lambda _m: block, text, flags=re.S)
+    else:
+        text = (text.rstrip() + "\n\n" if text.strip() else "") + block
+    agents.write_text(text, encoding="utf-8")
+    claude = proj / "CLAUDE.md"
+    ctext = claude.read_text(encoding="utf-8") if claude.exists() else ""
+    if "@AGENTS.md" not in ctext:
+        claude.write_text((ctext.rstrip() + "\n\n" if ctext.strip() else "") +
+                          "@AGENTS.md\n\nRead AGENTS.md in this directory first; it is the shared protocol for all agents.\n",
+                          encoding="utf-8")
+    append_event(hub, {"agent": agent_name(a.agent), "kind": "link", "where": str(proj)})
+    print(f"linked {proj} → {hub}\n  wrote .rmem, AGENTS.md block, CLAUDE.md import\n  now list this folder in MAP.md")
+
+
+def cmd_sync(a):
+    hub = find_hub()
+    if not (hub / ".git").exists():
+        sys.exit("rmem: hub is not a git repo (run `git init` in it once)")
+    subprocess.run(["git", "-C", str(hub), "add", "-A"])
+    msg = a.message or f"rmem sync by {agent_name(a.agent)}"
+    r = subprocess.run(["git", "-C", str(hub), "commit", "-q", "-m", msg])
+    print("committed" if r.returncode == 0 else "nothing to commit (or commit blocked by the agent sandbox)")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="rmem", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--agent", help="override agent name (default: auto-detect claude/codex/human)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("status", help="print STATE.md, thread claims, recent events — run first, every session")
+    s.add_argument("-n", type=int, default=8)
+    s.add_argument("--thread")
+    s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("log", help="append one event to the ledger")
+    s.add_argument("--kind", default="exp", choices=["exp", "decision", "finding", "todo", "import"])
+    s.add_argument("--id")
+    s.add_argument("--thread")
+    s.add_argument("--hyp")
+    s.add_argument("--status", choices=["planned", "running", "keep", "discard", "crash", "inconclusive"])
+    s.add_argument("--metric", action="append", help="name=value, repeatable")
+    s.add_argument("--commit")
+    s.add_argument("--where", help="path/host where artifacts live")
+    s.add_argument("--note", help="ONE line takeaway")
+    s.set_defaults(fn=cmd_log)
+
+    s = sub.add_parser("recent", help="query the ledger compactly")
+    s.add_argument("-n", type=int, default=20)
+    s.add_argument("--kind")
+    s.add_argument("--thread")
+    s.add_argument("--grep")
+    s.set_defaults(fn=cmd_recent)
+
+    s = sub.add_parser("claim", help="take ownership of a thread (atomic)")
+    s.add_argument("slug")
+    s.add_argument("--note")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_claim)
+
+    s = sub.add_parser("release", help="give a thread back")
+    s.add_argument("slug")
+    s.add_argument("--note")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_release)
+
+    s = sub.add_parser("note", help="append a raw note to today's journal for this agent")
+    s.add_argument("text")
+    s.set_defaults(fn=cmd_note)
+
+    s = sub.add_parser("run", help="run a command with output captured to a file; print only a digest")
+    s.add_argument("--id", required=True)
+    s.add_argument("--thread")
+    s.add_argument("--grep", default=r"^(METRIC|val_|test_|eval_|final_)", help="regex of lines worth seeing")
+    s.add_argument("--max-lines", type=int, default=20)
+    s.add_argument("--tail", type=int, default=30)
+    s.add_argument("cmd", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("check", help="lint: size caps, stale claims, ledger validity")
+    s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("link", help="point a project folder at this hub (.rmem, AGENTS.md block, CLAUDE.md import)")
+    s.add_argument("project_dir")
+    s.set_defaults(fn=cmd_link)
+
+    s = sub.add_parser("sync", help="git add+commit the hub")
+    s.add_argument("-m", "--message")
+    s.set_defaults(fn=cmd_sync)
+
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
