@@ -46,9 +46,11 @@ Read the [requirement and code audit](reports/rmem-audit.md) and the
 [pilot project takeover assessment](reports/pilot-readiness.md).
 The original kit was not ready for concurrent research. This revision addresses
 its reproducible storage, ownership, context-budget, provenance, and portability
-defects. The pilot project still needs its historical sources reconciled and imported
-into its own repository before operational takeover. Source folders remain
-untouched by this audit.
+defects. A separate [pilot project hub has now been installed](reports/hub-setup-20260918/README.md),
+with five shared workspace entries, selected evidence imports, and source indexes.
+Original research logs remain in place; existing source instructions are preserved
+behind the new shared entries. Complete-history migration and scientific execution
+acceptance remain separate from this memory deployment.
 
 ## Development
 

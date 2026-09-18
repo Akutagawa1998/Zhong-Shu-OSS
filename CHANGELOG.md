@@ -1,3 +1,22 @@
+## [0.2.1] - 2026-09-18
+
+### Features
+- Recover the ignored claim directory after a Git clone or bundle restore; keep
+  strict validation of missing research memory. Add a clone-recovery regression.
+- Deploy a separate pilot project hub with shared workspace entries, selected
+  provenance snapshots, original-history indexes and a reviewed recovery bundle.
+
+### Design Rationale
+- Git does not preserve empty runtime directories. Restore ephemeral claims
+  without copying ownership or silently reconstructing missing research evidence.
+- Keep project memory in the pilot project and the reusable kit project-neutral.
+
+### Notes & Caveats
+- Validate a disposable restore, not only bundle integrity. Restored copies must
+  not become concurrent writable authorities.
+- Local CLI handoff and source recovery were tested; live Codex/Claude app sessions,
+  remote experiments and automated research were not started by this deployment.
+
 ## [0.2.0] - 2026-09-17
 
 ### Features
