@@ -9,6 +9,10 @@
 - Resolve historical import source IDs in `show` while separating original and
   ingestion UUIDs. Preserve direct-ID precedence and reject namespace ambiguity;
   catalog source IDs/namespaces to make exact ingestion selection discoverable.
+- Verify frozen highlights after independent ledger insertions only when every
+  captured event remains byte-identical, unique and in its original relative
+  order. Report `history_verification` explicitly; reordering, missing/changed
+  events and duplicate UUIDs still fail. Frozen manifests and history stay intact.
 - Distribute the consistency helper/protocol to fresh hubs and add isolated
   stash, ownership, initialization, and import lookup regressions.
 - Clarify index-first recovery and UTF-8 file byte budgets versus query character

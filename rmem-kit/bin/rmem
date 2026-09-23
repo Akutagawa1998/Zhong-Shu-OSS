@@ -699,7 +699,8 @@ def cmd_highlight(a):
             manifest = highlights.verify(hub, a.identifier, events)
             result = highlights.show_view(manifest, highlights.inventory(hub, events)) if a.highlight_command == "show" else {
                 "highlight_id": a.identifier, "verified": True, "file_count": len(manifest["files"]),
-                "limits": "Local bytes, ledger prefix and anchor verified; no remote availability or scientific acceptance implied."}
+                "history_verification": manifest.get("history_verification"),
+                "limits": "Frozen local bytes and anchor verified; inspect history_verification for the live-history relation. No remote availability or scientific acceptance implied."}
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
 
