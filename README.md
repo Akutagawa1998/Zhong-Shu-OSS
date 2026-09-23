@@ -9,6 +9,11 @@ retrieve them without scanning the repository. Hash-bound highlights preserve
 selected milestone/version evidence and can be restored into a separate review
 directory without rolling back live research state. See [record documentation](rmem-kit/RECORDS.md).
 
+Claims are checked against ledger ownership before ordinary writes. Git changes
+that leave a claim detached from its history require explicit recovery; see
+[claim consistency](rmem-kit/CONSISTENCY.md). Historical imports are discoverable
+by their original source ID without replaying an old claim or result.
+
 The reusable package is [`rmem-kit/`](rmem-kit/README.md): a Python standard-library
 CLI, a [skill entry point](rmem-kit/SKILL.md), and empty project templates. Project
 memory belongs in the project that uses the kit.
@@ -67,3 +72,9 @@ There are no runtime dependencies to install. Git is optional for provenance and
 commits. This kit does not implement a distributed lock service, a scheduler, or
 automatic model-context compaction. It provides bounded reads and a recovery
 protocol; scientific conclusions still require evidence review.
+
+Use a staged reading path: project entry and registered active context, hub
+status, a bounded catalog query, the selected record/thread, then cited evidence.
+Keep summaries readable and put detail behind those pointers. File byte budgets
+and bounded output do not mean compressing sentences into unexplained shorthand,
+and they do not enforce a filesystem access restriction.

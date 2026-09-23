@@ -1,3 +1,24 @@
+## [0.3.1] - 2026-09-23
+
+### Fixes and protocol changes
+- Check claim files against append-ordered ownership events before ordinary
+  mutations; detect ignored claims stranded by Git history changes, missing or
+  mismatched owners, and exact claim-event anchor mismatches. Explicit recovery
+  records the reason and prior state. A normal release cannot erase an earlier
+  unauthorized transition; force recovery cannot bypass a corrupt ledger.
+- Resolve historical import source IDs in `show` while separating original and
+  ingestion UUIDs. Preserve direct-ID precedence and reject namespace ambiguity;
+  catalog source IDs/namespaces to make exact ingestion selection discoverable.
+- Distribute the consistency helper/protocol to fresh hubs and add isolated
+  stash, ownership, initialization, and import lookup regressions.
+- Clarify index-first recovery and UTF-8 file byte budgets versus query character
+  caps. Budgets require readable summaries and evidence pointers, not compressed
+  shorthand. Project-specific gateways and state remain outside the generic kit.
+
+### Limits
+- No live hub is repaired, relocated, or made authoritative by installing this
+  release. Cross-clone locking and a durable rollback guard remain unimplemented.
+
 ## [0.3.0] - 2026-09-22
 
 ### Features

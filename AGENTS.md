@@ -20,3 +20,10 @@ not the active state of Zhong-Shu or the pilot project. Keep them project-neutra
 - A project adoption uses one canonical writable hub and explicit active-context
   registration. An archived path must resolve to hash-verified original bytes;
   a redirect is navigation, not the original evidence.
+- Keep claim files and append-ordered ownership history consistent. Test Git
+  stash/restore and explicit recovery only in disposable hubs; never repair a
+  consuming project's claims as part of kit development.
+- Document index-first recovery from project entry and registered active context
+  through status, catalog, exact record/thread, and bounded cited evidence.
+  Byte budgets limit size; retain readable sentences and explain abbreviations
+  rather than treating the budget as a request to compress prose.
