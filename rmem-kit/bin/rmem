@@ -1113,7 +1113,8 @@ def cmd_link(a):
                  f"The memory hub is `{relative}`, relative to this project directory.\n"
                  f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n"
                  "Use a unique RMEM_SESSION for each working session and follow the shared protocol.\n"
-                 f"Use `{executable} catalog --query TOPIC` then `show EXACT_ID`; read only the relevant thread and cited evidence.\n"
+                 "Use the project's metadata index to select the relevant short thread first.\n"
+                 f"Then use `{executable} catalog --query TOPIC` and `show EXACT_ID` before opening exact cited evidence.\n"
                  "Keep one canonical writable hub; a code worktree or remote worker is not a second memory authority.\n"
                  f"Run noisy commands through `{executable} run`; query evidence instead of pasting raw logs.\n{BLOCK_END}\n")
         updated = text[:span[0]] + block + text[span[1]:] if span else append_block(text, block)
@@ -1146,14 +1147,15 @@ def cmd_init(a):
             (staging / directory).mkdir()
         whitelist = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
                      "findings/README.md", "RECORDS.md", "RECORD_TEMPLATE.json", "HIGHLIGHTS.md",
-                     "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", ".gitattributes", ".gitignore")
+                     "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", "INDEXED_READING.md",
+                     "CONTEXT_INDEX_TEMPLATE.json", ".gitattributes", ".gitignore")
         for item in whitelist:
             origin = safe_path(source, item)
             if origin.is_file():
                 shutil.copyfile(origin, staging / item)
         shutil.copyfile(Path(__file__).resolve(), staging / "bin/rmem")
         shutil.copyfile(safe_path(source, "bin", "research_records.py"), staging / "bin/research_records.py")
-        for helper in ("research_highlights.py", "artifact_routes.py", "research_consistency.py"):
+        for helper in ("research_highlights.py", "artifact_routes.py", "research_consistency.py", "context_reader.py"):
             shutil.copyfile(safe_path(source, "bin", helper), staging / "bin" / helper)
         (staging / "bin/rmem").chmod(0o755)
         (staging / "STATE.md").write_text(f"# STATE — {name}\n<!-- Budget: 120 lines; keep this file concise. -->\n\n## Goal\nNot configured. Define the research question and completion criteria from verified project sources.\n\n## Constraints and operational state\n- Memory initialization does not authorize execution or enable automation.\n- Record canonical controller/owner, host holds, resource limits, and verification time here.\n- Use original experiment IDs; preserve configuration and evidence provenance.\n\n## Thread index\n| slug | status | one-line state and next step | evidence |\n|---|---|---|---|\n\n## Settled decisions\nNo project decisions imported yet.\n\n## Open questions\n- Establish authoritative sources and import coverage before research takeover.\n", encoding="utf-8")

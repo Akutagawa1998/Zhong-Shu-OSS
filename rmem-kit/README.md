@@ -99,17 +99,23 @@ Full logs stay in `runs/`; the CLI digests them incrementally after a foreground
 command exits. A successful exit records execution success, not research validity.
 Use `recent --thread baseline --grep 'E042' -n 5` for relevant events.
 
-Start with the project's short entry and registered active-context map, then hub
-status and relevant MAP locations. Use `catalog --query E042 -n 5` to find bounded experiment metadata, then
-`show E042 --section record` or `--section sources` for its exact recipe, progress,
-findings, and artifact pointers. Read the selected thread and bounded cited evidence
-next; disclose missing records rather than loading the whole repository. Queries do not scan repository contents or remote
-hosts. The latest correction stays visible when a query matched an earlier claim.
+Start with the project's short entry, registered active context and hub status.
+Then follow metadata index → relevant thread → `catalog` / `show` → exact cited
+evidence. Use `catalog --query E042 -n 5`, followed by `show E042 --section record`
+or `--section sources`, to recover a recipe, progress, findings and artifact
+pointers. Disclose missing records rather than loading the whole repository.
+Queries do not scan repository contents or remote hosts. The latest correction
+stays visible when a query matched an earlier claim.
+
+The optional [generic context reader](INDEXED_READING.md) queries an explicit
+metadata index and reads only exact registered file slices. Unindexed inputs are
+refused by that reader; no OS isolation or restriction on other tools is implied.
 
 `check` caps STATE at 120 lines / 8,000 UTF-8 bytes and each thread at 80 lines /
-6,000 bytes. These size limits are separate from query character caps. Preserve
-readable prose and expand unfamiliar abbreviations; move detail behind indexed
-pointers instead of compressing text or dropping failures and corrections.
+6,000 bytes. Aim for STATE around 3 KB and active threads around 1–3 KB. These
+size limits are separate from query character caps. Preserve readable prose,
+normal spaces and paragraphs; expand unfamiliar abbreviations. Move detail behind
+indexed pointers instead of deleting spaces or dropping failures and corrections.
 
 `show ORIGINAL_SOURCE_ID` also finds a historical import when no direct event or
 experiment ID matches. It labels the original source ID separately from the new

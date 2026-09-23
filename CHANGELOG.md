@@ -14,6 +14,11 @@
 - Clarify index-first recovery and UTF-8 file byte budgets versus query character
   caps. Budgets require readable summaries and evidence pointers, not compressed
   shorthand. Project-specific gateways and state remain outside the generic kit.
+- Add an optional project-neutral metadata index / exact-slice reader with an
+  empty index template and fresh-init distribution. It requires explicit roots,
+  rejects unindexed/outside/symlink inputs, and never imports active-context state.
+  Recommend STATE near 3 KB and threads near 1–3 KB, retaining normal spaces;
+  distinguish this reader's refusal from OS-level filesystem isolation.
 
 ### Limits
 - No live hub is repaired, relocated, or made authoritative by installing this

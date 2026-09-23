@@ -23,7 +23,8 @@ not the active state of Zhong-Shu or the pilot project. Keep them project-neutra
 - Keep claim files and append-ordered ownership history consistent. Test Git
   stash/restore and explicit recovery only in disposable hubs; never repair a
   consuming project's claims as part of kit development.
-- Document index-first recovery from project entry and registered active context
-  through status, catalog, exact record/thread, and bounded cited evidence.
-  Byte budgets limit size; retain readable sentences and explain abbreviations
-  rather than treating the budget as a request to compress prose.
+- Document index-first recovery after project entry, active context and status:
+  metadata index → relevant thread → catalog/show → exact cited evidence.
+  Target STATE near 3 KB and threads near 1–3 KB while retaining existing hard
+  caps. Keep normal spaces and explain abbreviations; do not compress prose to
+  pass a size check. A reader's unindexed-path refusal is not OS isolation.

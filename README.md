@@ -73,8 +73,9 @@ commits. This kit does not implement a distributed lock service, a scheduler, or
 automatic model-context compaction. It provides bounded reads and a recovery
 protocol; scientific conclusions still require evidence review.
 
-Use a staged reading path: project entry and registered active context, hub
-status, a bounded catalog query, the selected record/thread, then cited evidence.
-Keep summaries readable and put detail behind those pointers. File byte budgets
-and bounded output do not mean compressing sentences into unexplained shorthand,
-and they do not enforce a filesystem access restriction.
+After project entry, registered active context and hub status, use metadata index
+→ relevant thread → catalog/show → exact cited evidence. The optional
+[context reader](rmem-kit/INDEXED_READING.md) refuses unindexed paths through its
+own interface; it is not OS isolation. Aim for STATE near 3 KB and threads near
+1–3 KB. Keep normal spaces and readable sentences, and put detail behind pointers.
+Byte budgets do not ask for compressed prose or unexplained shorthand.

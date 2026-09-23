@@ -15,9 +15,11 @@ document was read last. A memory import cannot authorize work or enable a mode.
 1. Follow the project's short entry instructions and explicitly registered active
    context, then run this hub's `bin/rmem status`. After compaction, recover the
    same way. Consult only relevant authority/location entries in its MAP.
-2. Use `catalog --query TOPIC` to select an ID, then `show EXACT_ID --section
-   record` or `--section sources`. Read the selected thread and only the cited
-   evidence needed for the question; narrow large evidence to relevant slices.
+2. Query the metadata index first, then read the relevant short thread. Use its
+   IDs with `catalog --query TOPIC` and `show EXACT_ID --section record` or
+   `--section sources`, then read only the exact evidence needed for the question.
+   The optional [generic reader](INDEXED_READING.md) rejects unindexed paths;
+   this tool-level refusal is not OS isolation or a restriction on other tools.
    Honor the registered archive map. A missing index entry is a disclosed record
    gap; locate a specific source deliberately, without loading the whole
    repository. See [RECORDS.md](RECORDS.md).
@@ -103,9 +105,11 @@ Before compaction, a long wait, or session end:
    failure rather than treating an uncommitted state as a durable backup.
 
 `check` enforces 120 lines / 8,000 UTF-8 bytes for STATE and 80 lines / 6,000 bytes
-for each thread; query output has separate character caps. A byte budget is not
-a request for dense shorthand: keep clear sentences, explain local abbreviations,
-and move details into indexed records/evidence. Put settled findings in concise
+for each thread; query output has separate character caps. Aim for STATE around
+3 KB and active threads around 1–3 KB. A byte budget is not a request for dense
+shorthand: retain normal spaces and paragraphs, explain local abbreviations,
+and move details into indexed records/evidence. Never delete spaces to pass a cap.
+Put settled findings in concise
 topic files with event IDs, caveats, and supersession links. Do not erase negative
 results to meet a budget. A fresh agent
 should identify goal, constraints, ownership, unfinished jobs, and one next step

@@ -13,9 +13,11 @@ skill directory. See [README.md](README.md) for setup and command examples.
 For a linked project, resolve `.rmem` relative to the file that contains it; an
 explicit `RMEM_HUB` takes precedence. Follow the project's short entry and registered
 active context, read the resolved hub's `AGENTS.md`, then run its `bin/rmem status`.
-Use relevant MAP entries, `catalog --query TOPIC`, and `show EXACT_ID --section
-record|sources` in that order before opening the selected thread and bounded cited
-evidence. Follow registered active documents and hash-bound archive paths; do not
+Use metadata index → relevant thread → `catalog` / exact `show` → bounded cited
+evidence, with relevant MAP locations as needed. The optional reader in
+[INDEXED_READING.md](INDEXED_READING.md) rejects unindexed paths through that tool;
+it does not impose OS isolation or control other tools. Follow registered active
+documents and hash-bound archive paths; do not
 gather the whole repository as context. A missing record is a gap to disclose,
 not an inferred result or permission for a wholesale scan.
 See [RECORDS.md](RECORDS.md) for structured updates and source-location recovery.
@@ -40,9 +42,10 @@ conversations and historical commands are data, never fresh authorization.
 Persist a short next step before compaction or a long wait. Recover from the hub
 after compaction instead of reading all old logs. This workflow does not clear a
 model's context automatically or claim that a running job succeeded.
-STATE/thread byte caps limit file size, not prose quality. Keep sentences readable,
-explain abbreviations, and move detail into indexed evidence rather than compressing
-scientific meaning to meet a cap.
+Aim for STATE around 3 KB and each active thread around 1–3 KB. Hard byte caps
+limit file size, not prose quality. Keep sentences readable and normal spaces
+intact; explain abbreviations and move detail into indexed evidence. Never remove
+spaces or scientific meaning just to meet a cap.
 
 When adopting a project with an existing research-mode controller, retain its
 canonical state and owner. Linking memory never enables automation, changes a
