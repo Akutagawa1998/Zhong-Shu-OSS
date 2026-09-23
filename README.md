@@ -2,7 +2,12 @@
 
 A reusable, file-based research memory kit for Codex, Claude Code, and humans.
 It preserves experiment evidence and the next actionable step without repeatedly
-loading the project history into a conversation.
+loading the project history into a conversation. Structured task records preserve
+unique update IDs, append order, training/inference progress, data and recipe
+identities, findings, and exact artifact locations; bounded `catalog`/`show` views
+retrieve them without scanning the repository. Hash-bound highlights preserve
+selected milestone/version evidence and can be restored into a separate review
+directory without rolling back live research state. See [record documentation](rmem-kit/RECORDS.md).
 
 The reusable package is [`rmem-kit/`](rmem-kit/README.md): a Python standard-library
 CLI, a [skill entry point](rmem-kit/SKILL.md), and empty project templates. Project

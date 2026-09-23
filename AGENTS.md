@@ -13,3 +13,10 @@ not the active state of Zhong-Shu or the pilot project. Keep them project-neutra
   tests, and `CHANGELOG.md` together where applicable.
 - This kit does not grant host access or activate a research mode. Preserve target
   project authorization and canonical automation state during any later adoption.
+
+- Keep structured-record schemas, CLI views, and installed documentation aligned.
+  Import generic runtime code only; never copy another project's records, source
+  indexes, controllers, active manuscripts, or absolute artifact paths into the kit.
+- A project adoption uses one canonical writable hub and explicit active-context
+  registration. An archived path must resolve to hash-verified original bytes;
+  a redirect is navigation, not the original evidence.

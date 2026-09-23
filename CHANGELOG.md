@@ -1,3 +1,32 @@
+## [0.3.0] - 2026-09-22
+
+### Features
+- Add validated structured training/inference/analysis/engineering records through
+  `log --record`, stable event UUIDs, and per-hub append sequences distinct from
+  optimizer steps. Legacy ledger bytes and original IDs remain unchanged.
+- Add bounded metadata-only `catalog` and exact-ID `show`, record-coverage checks,
+  and an explicit adoption-cutoff check. Later corrections cannot disappear when
+  a query matched an older claim; historical cards cover only their cited events.
+- Resolve original evidence pointers through logical roots, device-local root
+  overrides, and same-hash snapshots without claiming a file was revalidated.
+- Ship a neutral record template, documentation, and disposable integration tests.
+  Preserve atomic init/link, existing instructions, and one canonical writable hub.
+
+- Add immutable milestone/version/finding/correction highlights with zoned event
+  and capture times, selected text-file copies, manifest/ledger anchors, bounded
+  time/text lookup, and superseding links preserved outside filters.
+- Restore only into a separate review directory with all copied bytes rechecked.
+  Reject ignored/control/secret inputs, symlink/hardlink escapes, binary data,
+  oversized snapshots, unanchored copies, and changed historical ledger prefixes.
+
+### Notes & Caveats
+- Existing legacy calls remain valid and may lack structured records; coverage is
+  reported rather than invented. Schema validation is not scientific acceptance.
+- Remote pointers are not backups or current availability. New hub initialization
+  imports no project results, active documents, permissions, controllers, or jobs.
+- Memory-first routing is a cooperative protocol, not a filesystem read restriction,
+  distributed lock, scheduler, or automatic context-reset mechanism.
+
 ## [0.2.1] - 2026-09-18
 
 ### Features
