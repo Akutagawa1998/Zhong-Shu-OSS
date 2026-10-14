@@ -63,38 +63,83 @@ must initialize a project hub rather than accumulate live state in itself.
 
 ## Start and hand off a thread
 
-Use one unique session value for the entire conversation. Reuse it in every tool
-call; shell exports may not persist between agent tool invocations. `--agent`
-describes the tool and is checked alongside the session when validating ownership;
-neither is an authentication credential. `--agent` and `--session` may come
-before or after the command name, including after `highlight create`. The one
-exception is `recent`, where `--session` after the command filters events.
+Use one session value for the entire conversation. Shell exports do not persist
+between Claude Code or Codex tool calls, so pass `--session` on every call, or
+omit it inside Claude Code or Codex: rmem then derives `claude-<8 hex>` or
+`codex-<8 hex>` from the conversation ID and records the full ID on every event.
+`--agent` describes the tool and is checked alongside the session when validating
+ownership; neither is an authentication credential. `--agent` and `--session` may
+come before or after the command name, including after `highlight create`.
+The one exception is `recent`, where `--session` after the command filters events.
 
 ```bash
 python3 .research-memory/bin/rmem status
-python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 claim baseline
+python3 .research-memory/bin/rmem session start --role analysis --model gpt-5   # optional: role, model, parent
+python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 claim baseline --ttl 4
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 run --id E042 --thread baseline -- python train.py
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 log --id E042 --thread baseline --status inconclusive --metric acc=0.83 --note 'Need matched seed comparison before retaining.'
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 release baseline
-python3 .research-memory/bin/rmem --agent claude --session claude-review-unique456 claim baseline
+python3 .research-memory/bin/rmem --agent claude --session claude-review-unique456 claim baseline --wait 600
 ```
 
-Environment alternatives: `RMEM_AGENT`, `RMEM_SESSION`, and `RMEM_HUB`. Generate a
-session UUID once if no stable tool conversation ID is available. Do not generate
-a new one per command or reuse an identity in a second concurrent session.
-To work concurrently, use different claimed threads and separate code worktrees.
-Claims protect cooperative memory writers, not shared source-code edits.
+Environment alternatives: `RMEM_AGENT`, `RMEM_SESSION`, and `RMEM_HUB`. Outside
+Claude Code and Codex, generate a session ID once per conversation. Do not
+generate a new one per command or reuse an identity in a second conversation: a
+forked conversation that keeps the old session is refused until it starts its own
+(`rmem session start --parent OLD`). `rmem whoami` shows which identity is in use.
+To work concurrently, use different threads and separate code worktrees.
+Leases protect cooperative memory writers, not shared source-code edits.
+
+A claim is a lease. It stays live while its session writes any ledger event
+within the TTL (`leases.default_ttl_hours`, default 12 hours, or `--ttl`).
+`log --thread` and `run --thread` need no claim; they are refused only while
+another session holds a live lease on that thread. `claim --wait SECONDS` waits
+for a lease to end; an expired lease is shown in `status` and can be taken over
+with `claim --takeover --reason '...'` after checking the old owner's jobs.
+`claim --resource NAME` leases something outside the hub, such as a shared
+document section. See [HANDOFF.md](HANDOFF.md).
 
 Before release, update `threads/baseline.md` with results, evidence references,
-dead ends, and a concrete next step. Shared documents require the `project-state`
-claim; see [the protocol](AGENTS.md). Stale claims are never automatically stolen.
-Inspect owner and jobs first; explicit recovery uses `--force --reason '...'`.
+dead ends, and a concrete next step. Global STATE sections and shared documents
+take the `project-state` lease; a thread's own STATE row takes that thread's lease
+(see [the protocol](AGENTS.md)). Live leases are never automatically stolen.
+Inspect owner and jobs first; recovery of a live or broken claim uses
+`--force --reason '...'`.
 
 Claim files are ignored by Git but ownership events are tracked. Ordinary writes
 now compare both before proceeding, and new claim metadata carries its exact event
 UUID. After stash/checkout/restore, inspect any `status`/`check` mismatch and the
 intended history; do not assume an existing claim file is a valid grant. Follow
 [CONSISTENCY.md](CONSISTENCY.md) for deliberate recovery and legacy compatibility.
+
+## Requests, lessons and resuming
+
+Sessions hand work to each other with requests instead of free-text notes:
+
+```bash
+python3 .research-memory/bin/rmem request --to role:reviewer --id REQ-E42 --blocking --note 'Check the E42 seed match'
+python3 .research-memory/bin/rmem inbox                  # open requests for this session, its role and threads
+python3 .research-memory/bin/rmem ack REQ-E42
+python3 .research-memory/bin/rmem close REQ-E42 --by '#118'   # the event that did the work
+```
+
+A request is addressed to `thread:SLUG`, `role:ROLE` or `session:SESSION`, moves
+from open to acked to done, withdrawn or rejected, and may be filed in a thread
+that another session leases. Open requests lead `status` for their addressee;
+`check` warns when one waits longer than `requests.ack_warn_days` for an ack. A
+request that passes on a user decision must cite it (`--source EVENT` or
+`--quote`). Collaboration rules go into `rmem lesson add --rule … --why …`
+(`lessons/<ID>.md`), which `status` lists and `lesson export` prints for Claude
+auto-memory or a Codex AGENTS.md.
+
+Within a conversation, `rmem pending add|close` records what you wait for (such as
+options given to the user) and `rmem checkpoint --note 'next step: …'` the next
+step. After a compaction, a resume or a fork, `rmem resume` prints one bounded
+card (6,000 characters by default) with identity, requests, pending items,
+checkpoints, leases and their next steps, new decisions by others, lessons and
+MAP authority entries. `rmem hooks install --claude --write` optionally makes
+Claude Code run it at session start and write a checkpoint before compaction; it
+is a dry run without `--write`. See [HANDOFF.md](HANDOFF.md).
 
 ## Record evidence and recover context
 
@@ -177,7 +222,8 @@ ORIGINAL_SOURCE_ID` (or query its namespace), then select the exact ingestion
 event UUID shown with that source identity.
 
 For new research updates, fill [RECORD_TEMPLATE.json](RECORD_TEMPLATE.json) and
-use `log --thread baseline --record /path/to/record.json` under the held claim.
+use `log --thread baseline --record /path/to/record.json` (no claim needed unless
+another session holds a live lease on the thread).
 UUID and append sequence identify updates; `steps` records optimizer updates,
 evaluation calls, or checks. Unknown fields stay `null` with explicit `gaps`.
 See [RECORDS.md](RECORDS.md) for the schema, source locations, reviewed historical
@@ -212,7 +258,7 @@ Hashes establish which bytes were read, not that their scientific claims are tru
 
 The CLI is not a scheduler. Use the project's established Slurm/tmux/job workflow,
 then log its real job ID, host, scheduler, configuration sources, and artifacts.
-For example, with your normal session identity and held claim:
+For example, with your normal session identity:
 
 ```bash
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 log --status running --job-id 123 --scheduler slurm --host cluster --id E043 --thread baseline --artifact cluster:/path/run.log --note 'Submitted; not evaluated'
@@ -245,8 +291,8 @@ Keep artifact backups separately.
 ## Milestone and version highlights
 
 Use [HIGHLIGHTS.md](HIGHLIGHTS.md) and `HIGHLIGHT_TEMPLATE.json` to freeze selected
-small, reviewed text files with their exact hashes and ledger cutoff under a
-`project-state` claim. `highlight list` supports time/text lookup, `show` preserves
+small, reviewed text files with their exact hashes and ledger cutoff, respecting
+the `project-state` lease. `highlight list` supports time/text lookup, `show` preserves
 later correction links, and `verify` checks bytes and the ledger anchor.
 `highlight restore` writes only a separate historical review directory; it never
 rolls back the live hub or operational permissions. Capture requires a Git commit

@@ -29,5 +29,9 @@
   },
   "notes": {
     "body_max_chars": 200000
+  },
+  "resume": {
+    "max_chars": 6000,
+    "recent_events": 8
   }
 }

@@ -472,7 +472,8 @@ class FoundationTests(unittest.TestCase):
         rejected = self.call("claims", "alpha", ok=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("unknown command 'claims'. Did you mean 'claim'", rejected.stderr)
-        self.assertRegex(rejected.stderr, r"Commands: (capture, )?catalog, check, claim, doctor")
+        # Feature modules add commands, so check the sorted core names rather than a fixed prefix.
+        self.assertRegex(rejected.stderr, r"Commands: [a-z, -]*\bcatalog, check, [a-z, -]*\bclaim, [a-z, -]*\bdoctor\b")
         nested = self.call("--session", "s", "highlight", "lst", ok=False)
         self.assertIn("Did you mean 'list'", nested.stderr)
         self.assertIn("unknown command 'zzzz'. Commands:", self.call("zzzz", ok=False).stderr)
