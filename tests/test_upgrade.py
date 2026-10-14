@@ -118,6 +118,14 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("nothing recorded", self.upgrade("--apply").stdout)
         self.assertEqual(len([e for e in self.events() if e["kind"] == "kit_upgraded"]), 1)
 
+    def test_apply_lists_the_linked_projects_whose_block_to_refresh(self):
+        project = self.root / "project"
+        project.mkdir()
+        self.call("link", project)
+        output = self.upgrade("--apply").stdout
+        self.assertIn("Refresh the managed block in each linked project (1) with the upgraded CLI:", output)
+        self.assertIn(f"{self.hub / 'bin/rmem'} link {project}", output)
+
     def test_a_forked_conversation_is_refused_before_any_file_changes(self):
         self.call("log", "--note", "binds session-a", env={**self.env, "CLAUDE_CODE_SESSION_ID": "11111111-1111-4111-8111-111111111111"})
         before = self.snapshot()

@@ -10,6 +10,16 @@ feature modules, in name order. A plugin is ordinary Python code that runs with
 your permissions whenever `rmem` runs in this hub: review it like any script.
 Use the Python standard library only.
 
+Because a plugin runs as you, rmem loads it only when the hub folder, `bin/`,
+`bin/plugins/` and the file itself belong to you (or root) and neither their
+group nor other users can write to them; otherwise it skips the plugin and
+`rmem doctor` says why (`chmod go-w` fixes the usual case). Plugins load only
+for the hub the command uses after it validates, never for `rmem --help`,
+`rmem version` or `rmem init`, and never when `RMEM_NO_PLUGINS=1` is set (the
+Git guard hooks set it). The search for a hub from the working directory stops
+at a directory that another user owns or can write to, such as `/tmp`, so a hub
+planted there is never found; set `RMEM_HUB` to use a hub in such a place.
+
 ## What a plugin may define
 
 Every name is optional.

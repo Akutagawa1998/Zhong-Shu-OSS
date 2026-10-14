@@ -21,6 +21,10 @@ only the hub or one linked folder, relink that folder. Quote paths with spaces.
 For Git worktrees or several checkouts of one project, use `link --canonical
 CHECKOUT`: it writes this device's absolute hub path into an untracked `.rmem`,
 so every checkout writes to the one canonical hub (see [GIT.md](GIT.md)).
+Without `RMEM_HUB`, rmem looks for a `.rmem` pointer or a hub from the working
+directory upward, and stops at a directory that another user owns or can write
+to (such as `/tmp`), so a planted hub is never used; a `.rmem` pointer must be
+yours and not writable by others.
 
 Before linking a legacy workspace, inspect its active instruction files. Linking
 preserves them; it does not compact old instructions or reconcile contradictions.
@@ -369,7 +373,11 @@ and write access to the hub, ledger, lock file, `threads/` and `claims/`, the
 identity sources present (values of harness variables are never printed), Git,
 configuration problems, broken plugins, and a hint for the detected harness:
 make the hub a Codex writable root (`codex --add-dir HUB`) rather than approving
-every command, or allow the hub's `bin/rmem` in Claude Code permissions.
+every command, or allow the hub's `bin/rmem` in Claude Code permissions with one
+rule per everyday command, written in the form agents run it from the working
+directory (the relative path of the managed block, or this device's absolute path
+for a canonical link), with `--session` after the command name; `run` is never
+in that list.
 
 When the hub is not writable, `status`, `recent`, `catalog`, `show`, `highlight
 list|show|verify`, `check`, `version` and `doctor` still run: they read without

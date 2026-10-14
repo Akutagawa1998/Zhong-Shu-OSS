@@ -119,8 +119,9 @@ def found(value):
 
 
 def merge(raw):
-    """Return (config, warnings) for a parsed hub-config.json object, or raise ConfigError."""
-    config, warnings = copy.deepcopy(DEFAULTS), []
+    """Return (config, warnings) for a parsed hub-config.json object, or raise one ConfigError that
+    lists every invalid key, so one round of fixes is enough."""
+    config, warnings, errors = copy.deepcopy(DEFAULTS), [], []
     if raw is None:
         return config, warnings
     if not isinstance(raw, dict):
@@ -133,7 +134,8 @@ def merge(raw):
             continue
         if isinstance(DEFAULTS[key], dict) and key not in FREE_FORM:
             if not isinstance(value, dict):
-                raise ConfigError(f"{CONFIG_NAME}: {key} must be a JSON object (found {found(value)})")
+                errors.append(f"{key} must be a JSON object (found {found(value)})")
+                continue
             for name, item in value.items():
                 dotted = f"{key}.{name}"
                 if name.startswith("_"):
@@ -143,13 +145,17 @@ def merge(raw):
                     continue
                 problem = VALIDATORS[dotted](item)
                 if problem:
-                    raise ConfigError(f"{CONFIG_NAME}: {dotted} {problem} (found {found(item)})")
+                    errors.append(f"{dotted} {problem} (found {found(item)})")
+                    continue
                 config[key][name] = item
         else:
             problem = VALIDATORS[key](value)
             if problem:
-                raise ConfigError(f"{CONFIG_NAME}: {key} {problem} (found {found(value)})")
+                errors.append(f"{key} {problem} (found {found(value)})")
+                continue
             config[key] = copy.deepcopy(value)
+    if errors:
+        raise ConfigError(f"{CONFIG_NAME}: " + "; ".join(errors))
     return config, warnings
 
 

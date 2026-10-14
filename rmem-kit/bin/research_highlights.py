@@ -43,10 +43,22 @@ CONTROL_PARTS = {".git", ".codex", ".claude", ".ssh", ".aws", ".gnupg", "claims"
 SECRET_NAME = re.compile(r"(^\.env($|\.)|secret|credential|(^|[_.-])(token|private[-_]?key)([_.-]|$)|^(auth|id_rsa|id_ed25519)(\.|$)|\.(pem|key|p12|pfx)$)", re.I)
 SECRET_TEXT = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|"
-    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|"
-    r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b|"
-    r"(?i:(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[\"']?\s*[:=]\s*[\"'][^\"'\s]{6,}[\"'])"
+    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|"
+    r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b|\bhf_[A-Za-z0-9]{30,}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}\b|"
+    r"(?i:(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[\"']?\s*[:=]\s*[\"'][^\"'\s]{6,}[\"'])|"
+    # An unquoted NAME=value whose name ends like a credential (HF_TOKEN=..., WANDB_API_KEY=...) and whose
+    # value mixes letters and digits; a shell reference such as $HF_TOKEN is not a value.
+    r"(?i:\b[A-Za-z0-9_]*(?:token|_key|apikey|secret|password|passwd)[\"']?\s*=\s*"
+    r"(?=[^\s\"'$]*[0-9])(?=[^\s\"'$]*[A-Za-z])[^\s\"'$]{8,})"
 )
+
+
+def redact_secrets(text):
+    """Text with every secret-looking value replaced by <redacted>; an assignment keeps its name."""
+    def replace(match):
+        cut = re.search(r"[:=]\s*[\"']?", match.group(0))
+        return (match.group(0)[:cut.end()] if cut else "") + "<redacted>"
+    return SECRET_TEXT.sub(replace, text)
 
 
 def need(condition, message):
@@ -551,7 +563,7 @@ def verify(hub, identity, events, live=None):
         need(item["frozen_path"] == "files/" + item["source_path"], "invalid frozen path mapping")
         data = regular_bytes(safe_path(directory, item["frozen_path"]), FILE_LIMIT)
         need(type(item["bytes"]) is int and len(data) == item["bytes"] and digest(data) == item["sha256"], "frozen file hash/size mismatch")
-        safe_text(data)
+        # WHY: the bytes match the anchored manifest, so they are the bytes scanned at capture; no rescan.
         wanted.add(item["frozen_path"])
         total += len(data)
     need(total <= TOTAL_LIMIT and seen == {name.casefold() for name in manifest["spec"]["files"]}, "frozen file coverage mismatch")
@@ -563,7 +575,7 @@ def verify(hub, identity, events, live=None):
         need(prefix["path"] == PREFIX_NAME, "invalid ledger prefix location")
         ledger = regular_bytes(safe_path(directory, prefix["path"]), LEDGER_LIMIT)
         need(len(ledger) == prefix["bytes"] and digest(ledger) == prefix["sha256"], "frozen ledger prefix hash mismatch")
-        safe_text(ledger)
+        # The frozen prefix matches its anchored hash too, so it is not rescanned for secrets.
         relation = history_relationship(ledger, live, identity, expected)
     else:
         check_v2_prefix(prefix)

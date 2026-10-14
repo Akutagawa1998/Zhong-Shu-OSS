@@ -133,6 +133,33 @@ class WritePathTests(unittest.TestCase):
         self.assertEqual(self.note_files(), [])
         self.assertFalse((self.hub / "notes").exists())
 
+    def test_secret_looking_text_is_refused_before_it_reaches_the_ledger(self):
+        self.call("claim", "alpha")
+        hf = "hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        cases = [("capture", "--id", "E5", "--thread", "alpha", "--host", "torch", "--",
+                  "ssh", "torch", f"HF_TOKEN={hf} sbatch up.sh"),
+                 ("capture", "--id", "E6", "--thread", "alpha", "--cmd", "export WANDB_API_KEY=" + "0123456789" + "abcdef" + "0123"),
+                 ("log", "--note", "token ghp_" + "a1" * 15),
+                 ("log", "--id", "E7", "--set", "api_key=sk-ant-" + "x9" * 12),
+                 ("note", "remember sk-proj-" + "Q7" * 12)]
+        before = (self.hub / "ledger.jsonl").read_bytes()
+        for args in cases:
+            with self.subTest(command=args[0]):
+                refused = self.call(*args, ok=False).stderr
+                self.assertIn("looks like a key, token or password", refused)
+                self.assertNotIn(hf, refused)
+                self.assertNotIn(("0123456789" + "abcdef" + "0123"), refused)
+        self.assertEqual((self.hub / "ledger.jsonl").read_bytes(), before)
+        self.assertEqual(list((self.hub / "journal").glob("*.md")), [])
+        self.call("log", "--note", "a reference to $HF_TOKEN is fine; so is max_new_tokens=512")
+        self.call("log", "--note", "ghp_" + "b2" * 15 + " is a revoked example", "--allow-sensitive")
+        ran = self.call("run", "--id", "E8", "--thread", "alpha", "--", sys.executable, "-c", "print(1)",
+                        f"HF_TOKEN={hf}")
+        self.assertIn("records it as <redacted>", ran.stderr)
+        started = [e for e in self.events() if e["kind"] == "run_started"][-1]
+        self.assertEqual((started["argv"][-1], started["redacted"]), ("HF_TOKEN=<redacted>", ["argv"]))
+        self.assertNotIn(hf, (self.hub / "ledger.jsonl").read_text())
+
     def test_status_value_error_lists_the_accepted_values(self):
         error = self.call("log", "--status", "done", ok=False)
         self.assertEqual(error.returncode, 2)

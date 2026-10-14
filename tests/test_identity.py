@@ -249,6 +249,15 @@ class IdentityTests(unittest.TestCase):
         self.assertIn("omit it inside Claude Code or Codex", block)
         self.assertIn("session start --parent OLD-SESSION", block)
         self.assertNotIn("Use a unique RMEM_SESSION", block)
+        self.assertIn("passes its own `--session ID`", block)
+        # A block written by an older kit is reported until `link` refreshes it in place.
+        agents = project / "AGENTS.md"
+        agents.write_text("# Project rules\n\n" + block.replace("run `../hub/bin/rmem resume` before anything else",
+                                                              "use a unique RMEM_SESSION"))
+        self.assertIn("differs from what this kit writes", self.call("check").stdout)
+        self.call("link", project, "--session", "linker")
+        self.assertNotIn("differs from what this kit writes", self.call("check").stdout)
+        self.assertTrue(agents.read_text().startswith("# Project rules\n\n<!-- RMEM:START -->"))
         self.assertTrue((self.hub / "HANDOFF.md").is_file())
         self.assertTrue((self.hub / "bin/research_identity.py").is_file())
         manifest = json.loads((self.hub / ".kit-manifest.json").read_text())

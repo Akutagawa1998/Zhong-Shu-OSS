@@ -58,7 +58,8 @@ place and listed.
 
 ## What `--apply` does
 
-1. Takes the hub's exclusive lock and runs the claim/ledger consistency check.
+1. Takes the hub's exclusive lock and runs the claim/ledger consistency check,
+   including the fork check of this session, before any file changes.
 2. Recomputes the plan and stops if a code file has a conflict.
 3. Creates `bin/plugins/` if it is missing, copies updated and new kit files
    (each through a temporary file and an atomic rename), merges `.gitignore`,
@@ -73,6 +74,14 @@ place and listed.
 When nothing would change, `--apply` records nothing. Nothing is committed or
 pushed: review the result with `rmem check` and `rmem version`, then commit the
 hub with your normal Git workflow.
+
+Upgrade changes files inside the hub only. Each linked project's `AGENTS.md`
+still holds the managed block that the old kit's `link` wrote, which is the first
+thing agents read there. Refresh it with `bin/rmem link PROJECT` (or
+`bin/rmem link --canonical CHECKOUT` for an absolute pointer); an existing block
+is replaced in place and the rest of the file is kept. After `--apply`, the
+output lists the linked projects to refresh, and `rmem check` warns about a
+linked project whose block differs from what the current kit writes.
 
 ## Hubs installed before 0.4.0
 

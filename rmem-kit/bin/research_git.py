@@ -303,7 +303,8 @@ def check_problems(ctx):
             problems += [("warn", text) for text in (worktree_line(repo), overdue_line(repo, ctx)) if text]
     except (GitRefusal, OSError) as exc:
         problems.append(("warn", f"Git state not checked: {clipped(exc, 300)}"))
-    problems += highlight_problems(ctx, repo)
+    if not getattr(getattr(ctx, "args", None), "records", False):  # check --records: ledger and records only
+        problems += highlight_problems(ctx, repo)
     return problems
 
 
@@ -787,13 +788,19 @@ def cmd_repair(a, core):
 # rmem guard install|run
 
 def hooks_directory(repo):
-    configured = git(repo.top, "config", "--get", "core.hooksPath", check=False)
-    value = output(configured)
+    """(hooks directory, description, configuration scope or None)."""
+    configured = git(repo.top, "config", "--show-scope", "--get", "core.hooksPath", check=False)
+    scope, _, value = output(configured).partition("\t")
+    if configured.returncode not in (0, 1):  # a Git older than 2.26 has no --show-scope
+        configured = git(repo.top, "config", "--get", "core.hooksPath", check=False)
+        value = output(configured)
+        local = output(git(repo.top, "config", "--local", "--get", "core.hooksPath", check=False))
+        scope = "local" if value and local == value else "global or system"
     if configured.returncode == 0 and value:
         path = Path(os.path.expanduser(value))
-        return (path if path.is_absolute() else repo.top / path), "core.hooksPath"
+        return (path if path.is_absolute() else repo.top / path), "core.hooksPath", scope
     location = output(git(repo.top, "rev-parse", "--git-path", "hooks"))
-    return (Path(location) if os.path.isabs(location) else repo.top / location), "the repository's hooks directory"
+    return (Path(location) if os.path.isabs(location) else repo.top / location), "the repository's hooks directory", None
 
 
 def cli_path() -> Path:
@@ -801,15 +808,67 @@ def cli_path() -> Path:
     return Path(__file__).resolve().with_name("rmem")
 
 
-def hook_line(hub: Path, name: str) -> str:
-    return (f'RMEM_HUB={shlex.quote(str(hub))} "${{RMEM_PYTHON:-python3}}" {shlex.quote(str(cli_path()))} '
+def guard_copy(repo, core):
+    """(directory, {name: bytes}): a pinned copy of this CLI and its helpers (never bin/plugins/) under
+    <git-common-dir>/rmem-guard/<sha256 prefix>/, which the hooks run instead of the checked-out bin/rmem.
+    WHY: a hook runs on every checkout, so running tracked code would execute whatever the checked-out
+    commit contains."""
+    source = cli_path().parent
+    files = {"bin/rmem": cli_path().read_bytes()}
+    for helper in core.kit_helpers:
+        files["bin/" + helper] = (source / helper).read_bytes()
+    version = source.parent / "VERSION"
+    if version.is_file():
+        files["VERSION"] = version.read_bytes()
+    digest = hashlib.sha256(b"".join(hashlib.sha256(name.encode() + b"\0" + data).digest()
+                                     for name, data in sorted(files.items()))).hexdigest()
+    return repo.common_dir / "rmem-guard" / digest[:16], files
+
+
+def write_guard_copy(directory: Path, files: dict) -> None:
+    """Create the pinned copy once (staged, then renamed); an existing copy must hold the same bytes."""
+    if directory.exists():
+        for name, data in files.items():
+            if (directory / name).read_bytes() != data:
+                raise GitRefusal(f"{directory} exists with different contents; remove it and install again")
+        return
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".rmem-guard-", dir=directory.parent))
+    try:
+        for name, data in files.items():
+            target = staging / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (staging / "bin/rmem").chmod(0o755)
+        os.replace(staging, directory)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
+def hook_line(hub: Path, name: str, cli: Path) -> str:
+    return (f'RMEM_HUB={shlex.quote(str(hub))} RMEM_NO_PLUGINS=1 "${{RMEM_PYTHON:-python3}}" {shlex.quote(str(cli))} '
             f'guard run {name} "$@" >&2 || true')
 
 
-def hook_script(hub: Path, name: str) -> str:
+def hook_script(hub: Path, name: str, cli: Path, common: Path) -> str:
+    # WHY: a hooks directory can be shared by several repositories (a global core.hooksPath); the hook
+    # does nothing outside the repository it was installed for.
+    check = (f'[ "$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)" = '
+             f'{shlex.quote(str(common))} ] || exit 0')
     return (f"#!/bin/sh\n{HOOK_MARK}\n"
-            "# Warns about hub problems and uncommitted ledger events; it never blocks Git.\n"
-            f"if [ -f {shlex.quote(str(cli_path()))} ]; then\n  {hook_line(hub, name)}\nfi\nexit 0\n")
+            "# Warns about hub problems and uncommitted ledger events; it never blocks Git. It runs a pinned copy\n"
+            "# of the rmem CLI, not the checked-out bin/rmem, and loads no hub plugins.\n"
+            f"{check}\nif [ -f {shlex.quote(str(cli))} ]; then\n  {hook_line(hub, name, cli)}\nfi\nexit 0\n")
+
+
+def tracked_inside(repo, directory: Path) -> bool:
+    """Whether a hooks directory lies inside the work tree and Git tracks files in it."""
+    try:
+        relative = directory.resolve().relative_to(repo.top).as_posix()
+    except ValueError:
+        return False
+    return bool(nul_fields(git(repo.top, "ls-files", "-z", "--", literal(relative), check=False)))
 
 
 def cmd_guard_install(a, core):
@@ -817,15 +876,31 @@ def cmd_guard_install(a, core):
     repo = repository(hub)
     if repo is None:
         raise GitRefusal("the hub is not inside a Git work tree; guard hooks protect a hub that Git checks out")
-    directory, source = hooks_directory(repo)
+    directory, source, scope = hooks_directory(repo)
+    if scope and scope != "local" and scope != "worktree" and not a.global_hooks_path:
+        raise GitRefusal(f"core.hooksPath comes from your {scope} Git configuration ({directory}), so hooks there run "
+                         "for every repository that uses it. Pass --global-hooks-path to install there anyway (each "
+                         "hook then does nothing outside this repository), or set a hooks path for this repository "
+                         "only with `git config --local core.hooksPath .git/hooks`")
+    if tracked_inside(repo, directory):
+        raise GitRefusal(f"core.hooksPath {directory} is a directory Git tracks in this repository; the generated "
+                         "hooks hold this device's absolute paths and would be committed. Point core.hooksPath at an "
+                         "untracked directory, or add the line that `rmem guard install` prints to your hooks yourself")
+    pinned, files = guard_copy(repo, core)
+    cli = pinned / "bin" / "rmem"
     out = core.Output()
     verb = "installing" if a.write else "dry run: would install"
-    out.add(f"{verb} rmem guard hooks in {directory} ({source}); they run `rmem check` after a checkout, merge "
+    where = f"{source}, {scope} configuration" if scope else source
+    out.add(f"{verb} rmem guard hooks in {directory} ({where}); they run `rmem check` after a checkout, merge "
             "or rewrite and warn about uncommitted ledger events before a rebase. They only print warnings.")
+    out.add(f"The hooks run Python on every checkout, merge and rewrite: a pinned copy of this CLI in {pinned} "
+            "(never the checked-out bin/rmem), with hub plugins disabled.")
+    if a.write:
+        write_guard_copy(pinned, files)
     snippets = []
     for name in HOOKS:
         path = directory / name
-        wanted = hook_script(hub, name)
+        wanted = hook_script(hub, name, cli, repo.common_dir)
         if path.exists() or path.is_symlink():
             try:
                 current = path.read_text(encoding="utf-8", errors="replace")
@@ -835,7 +910,7 @@ def cmd_guard_install(a, core):
                 out.add(f"- {name}: already installed")
             else:
                 out.add(f"- {name}: a hook already exists; not changed. Add this line to it yourself:")
-                snippets.append(f"  {hook_line(hub, name)}")
+                snippets.append(f"  {hook_line(hub, name, cli)}")
                 out.add(snippets[-1])
             continue
         if not a.write:
@@ -848,7 +923,7 @@ def cmd_guard_install(a, core):
         out.add(f"- {name}: created")
     if not a.write:
         out.add("Each new hook would contain:")
-        for line in hook_script(hub, "HOOK-NAME").splitlines():
+        for line in hook_script(hub, "HOOK-NAME", cli, repo.common_dir).splitlines():
             out.add("    " + line)
         out.add("Run `rmem guard install --write` to create the missing hooks; existing hooks are never overwritten.")
     out.emit()
@@ -873,6 +948,7 @@ def cmd_guard_run(a, core):
         if a.hook != "pre-rebase":
             environ = git_environment({"RMEM_HUB": str(hub)})
             environ.pop("GIT_OPTIONAL_LOCKS", None)
+            environ["RMEM_NO_PLUGINS"] = "1"  # WHY: plugins come from the checked-out tree
             result = subprocess.run([sys.executable, str(cli_path()), "check"],
                                     capture_output=True, text=True, env=environ, timeout=180)
             if result.returncode:
@@ -900,6 +976,8 @@ def register(commands, core):
     p.rmem_choices = guard.choices
     g = guard.add_parser("install", help="print, or with --write create, post-checkout/post-merge/post-rewrite/pre-rebase hooks")
     g.add_argument("--write", action="store_true", help="create missing hooks; existing hooks are never overwritten")
+    g.add_argument("--global-hooks-path", action="store_true",
+                   help="install even when core.hooksPath comes from the global or system Git configuration")
     g.set_defaults(fn=lambda a: cmd_guard_install(a, core))
     g = guard.add_parser("run", help="what the installed hooks call (read-only; always exits 0)")
     g.add_argument("hook", choices=HOOKS)

@@ -183,6 +183,21 @@ The event has `kind` `exp`, `status` `running` (or the given `--status`),
 Capture writes to the thread like `log --thread`. A captured command was
 submitted; it has not been observed to run or succeed, so log the outcome later.
 
+## Secrets never go into the ledger
+
+The ledger is append-only and note files are never edited; once a hub is
+committed and pushed, a line cannot be redacted without rewriting Git history.
+So `log` and `capture` refuse a `--note`, `--hyp`, `--where`, command text
+(`--cmd`, `--cmd-file`, the captured `argv`), `--note-file` body or `--set`
+value that looks like a key, token or password (private keys, AWS, GitHub,
+OpenAI, Anthropic, Hugging Face and Slack tokens, and assignments such as
+`HF_TOKEN=…` or `WANDB_API_KEY=…`), and `note` refuses such journal text. The
+refusal names the field, never the value. Refer to a secret by its variable
+name (`$HF_TOKEN`) instead; `--allow-sensitive` records the text anyway when you
+have checked that it is not a secret. `rmem run` still runs the command as
+given but records such an argument as `NAME=<redacted>` (or `<redacted>`) and
+adds `redacted: ["argv"]` to its events.
+
 ## Portable source locations
 
 Source views retain the original path/hash and display logical

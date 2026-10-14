@@ -8,9 +8,9 @@ be upgraded; change behavior here or in `bin/plugins/` instead.
 - `init` writes a copy of `HUB_CONFIG_TEMPLATE.json` that lists every default.
   JSON has no comments: keys that start with an underscore (such as `_doc`) are
   ignored and can hold notes.
-- An invalid value stops `rmem` with an error that names the key, for example
+- An invalid value stops `rmem` with one error that names every invalid key, for example
   `hub-config.json: caps.thread_max_chars must be an integer of at least 1
-  (found "9000")`. Fix or remove the key. `rmem doctor` shows every problem.
+  (found "9000")`, so one round of fixes is enough. `rmem doctor` shows the same list.
 - An unknown key is ignored and reported as a `warn:` line by `rmem check`.
 - `rmem check` and `rmem doctor` read the file; nothing rewrites it.
 
@@ -49,9 +49,12 @@ your agents need shorter threads.
 hub. The environment variable `RMEM_TZ` overrides it for one process.
 
 Stored times stay UTC ISO 8601 with an offset. Displays look like
-`2026-10-14 01:34 PDT`. Inputs to options that take a time accept ISO 8601
+`2026-10-14 01:34 PDT`. Inputs to options that take a time (`recent`, `export`
+and `highlight list` `--since`/`--until`, `check --require-records-since`, and
+`log --event-time`) accept ISO 8601
 with an offset, a time without an offset (read in the display zone, such as
-`2026-10-14 01:34`), or an age such as `90m`, `6h` or `3d`. Journal files are
+`2026-10-14 01:34`), or an age such as `90m`, `6h` or `3d`. `--event-time` says
+when something happened, so it takes no age. Journal files are
 named by the UTC date.
 
 ## `roles`

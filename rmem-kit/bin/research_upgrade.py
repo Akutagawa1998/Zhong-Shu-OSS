@@ -355,5 +355,12 @@ def cmd_upgrade(a, core):
             print(f"nothing to upgrade: the hub already has kit {plan.to_version}; nothing recorded")
             return 0
         event = apply_plan(core, hub, kit, who, plan)
+        linked = core.linked_projects(hub, list(core.events_locked(hub)))
     show(core, hub, kit, plan, event)
+    if linked:
+        # WHY: upgrade changes the hub only; each project's AGENTS.md keeps the old kit's managed block.
+        print(f"Refresh the managed block in each linked project ({len(linked)}) with the upgraded CLI:")
+        for project, canonical in linked[:20]:
+            print(f"  {shlex.quote(str(hub / 'bin' / 'rmem'))} link {'--canonical ' if canonical else ''}"
+                  f"{shlex.quote(str(project))}")
     return 0

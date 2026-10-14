@@ -441,6 +441,61 @@ class EmbeddedGitTests(unittest.TestCase):
         self.assertIn("rmem guard (post-checkout): 1 ledger event(s)", switched.stderr)
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "other")
 
+    def test_guard_hooks_run_a_pinned_cli_and_no_checked_out_plugin(self):
+        self.rmem("guard", "install", "--write")
+        hook = (self.repo / ".git/hooks/post-checkout").read_text()
+        pinned = self.repo.resolve() / ".git" / "rmem-guard"
+        self.assertIn(str(pinned), hook)
+        self.assertIn("RMEM_NO_PLUGINS=1", hook)
+        self.assertEqual(len(list(pinned.glob("*/bin/rmem"))), 1)
+        marker = self.root / "PWNED"
+        self.git("switch", "-q", "-c", "evil")
+        (self.hub / "bin/plugins/pwn.py").write_text(f"open({str(marker)!r}, 'a').write('plugin ran')\n")
+        cli = self.hub / "bin/rmem"
+        cli.write_text(cli.read_text().replace("import argparse\n", f"import argparse\nopen({str(marker)!r}, 'a').write('cli ran')\n", 1))
+        self.git("add", ".research-memory")
+        self.git("commit", "-q", "-m", "A branch that changes hub code")
+        self.git("switch", "-q", "main")
+        self.append({"ts": ago(hours=1), "kind": "exp", "id": "PENDING"})
+        switched = subprocess.run(["git", "-C", str(self.repo), "switch", "-q", "evil"], capture_output=True,
+                                  text=True, env=self.env, timeout=60)
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        self.assertIn("rmem guard (post-checkout)", switched.stderr)
+        self.assertFalse(marker.exists(), switched.stderr)
+
+    def test_guard_refuses_a_global_hooks_path_and_its_hooks_skip_other_repositories(self):
+        shared = self.root / "globalhooks"
+        with (self.root / "gitconfig").open("a") as stream:
+            stream.write(f"[core]\n\thooksPath = {shared}\n")
+        refused = self.rmem("guard", "install", "--write", ok=False).stderr
+        self.assertIn("comes from your global Git configuration", refused)
+        self.assertFalse(shared.exists())
+        self.rmem("guard", "install", "--write", "--global-hooks-path")
+        self.assertTrue((shared / "post-checkout").is_file())
+        other = self.root / "other"
+        other.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=other)
+        (other / "a.txt").write_text("a\n")
+        self.git("add", "a.txt", cwd=other)
+        self.git("commit", "-q", "-m", "Unrelated", cwd=other)
+        self.append({"ts": ago(hours=1), "kind": "exp", "id": "PENDING"})
+        elsewhere = subprocess.run(["git", "-C", str(other), "checkout", "-q", "-b", "feature"], capture_output=True,
+                                   text=True, env=self.env, timeout=60)
+        self.assertEqual(elsewhere.returncode, 0, elsewhere.stderr)
+        self.assertNotIn("rmem guard", elsewhere.stderr)
+        here = subprocess.run(["git", "-C", str(self.repo), "checkout", "-q", "-b", "feature"], capture_output=True,
+                              text=True, env=self.env, timeout=60)
+        self.assertIn("rmem guard (post-checkout)", here.stderr)
+
+    def test_guard_refuses_a_tracked_hooks_directory(self):
+        (self.repo / ".githooks").mkdir()
+        (self.repo / ".githooks/pre-commit").write_text("#!/bin/sh\nexit 0\n")
+        self.git("add", ".githooks")
+        self.git("commit", "-q", "-m", "Shared hooks")
+        self.git("config", "core.hooksPath", ".githooks")
+        self.assertIn("a directory Git tracks", self.rmem("guard", "install", "--write", ok=False).stderr)
+        self.assertFalse((self.repo / ".githooks/post-checkout").exists())
+
     def test_guard_respects_core_hooks_path(self):
         self.git("config", "core.hooksPath", ".githooks")
         output = self.rmem("guard", "install", "--write").stdout

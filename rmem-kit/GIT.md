@@ -158,6 +158,22 @@ hook: for an existing one it prints the line to add yourself. Set `RMEM_PYTHON`
 if `python3` is not the interpreter the hooks should use. Remove a hook file to
 disable it.
 
+The hooks run Python on every checkout, merge, rewrite and bisect step, so they
+never run code from the checked-out tree:
+
+- `install --write` copies the installing CLI and its helpers (not
+  `bin/plugins/`) to `.git/rmem-guard/<hash>/`, and the hooks run that pinned
+  copy, not the hub's tracked `bin/rmem`. Install again after a kit upgrade to
+  pin the new version.
+- The hooks and the `check` they start set `RMEM_NO_PLUGINS=1`, so hub plugins,
+  which a branch can change, are not loaded.
+- Each hook first checks that it runs in the repository it was installed for and
+  does nothing elsewhere.
+- When `core.hooksPath` comes from your global or system Git configuration, the
+  hooks would run for every repository that uses it; install refuses unless you
+  pass `--global-hooks-path`. It also refuses a `core.hooksPath` that is a
+  directory Git tracks, because the hooks hold this device's absolute paths.
+
 ## Limits
 
 - Claims stay local runtime files; Git does not carry them. See
@@ -166,3 +182,8 @@ disable it.
   both sides' events; `check` reports the order change and highlights verify the
   captured events as an ordered subsequence.
 - rmem never pushes, pulls, rebases or force-updates a branch.
+- Whatever is committed and pushed stays in history. Ledger lines and note files
+  cannot be redacted without rewriting history, so `log`, `capture` and `note`
+  refuse text that looks like a key, token or password (`--allow-sensitive`
+  overrides after review), and `rmem run` records such arguments as `<redacted>`
+  (see [RECORDS.md](RECORDS.md)).

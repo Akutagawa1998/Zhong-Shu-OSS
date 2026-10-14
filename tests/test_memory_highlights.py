@@ -89,9 +89,9 @@ class MemoryHighlightsTests(unittest.TestCase):
         self.assertEqual(self.view("highlight", "list")["rows"], [])
 
     def test_creation_follows_the_project_state_lease_atomically(self):
-        before = self.ledger_bytes()
-        self.capture(succeeds=False)  # no project-state thread exists yet
-        self.assertEqual(self.ledger_bytes(), before)
+        # project-state is the protocol's own thread, so a fresh hub accepts a highlight without any claim.
+        self.assertFalse((self.hub / "threads/project-state.md").exists())
+        self.assertEqual(uuid.UUID(self.capture()["id"][3:]).version, 4)
         self.claim()
         before = self.ledger_bytes()
         self.capture(succeeds=False, session="wrong-owner")  # another session's live lease
@@ -147,7 +147,13 @@ class MemoryHighlightsTests(unittest.TestCase):
         self.assertEqual(captured["matching_count"], 2)
         self.assertEqual(self.view("highlight", "show", second["id"])["supersedes"], [first["id"]])
         self.assertEqual(self.view("highlight", "show", first["id"])["superseded_by"][0]["highlight_id"], second["id"])
-        self.run_cli("highlight", "list", "--since", "2026-09-20T12:00:00", succeeds=False)
+        self.run_cli("highlight", "list", "--since", "not a time", succeeds=False)
+        # A time without an offset is read in the display zone; an age counts back from now.
+        self.env["RMEM_TZ"] = "UTC"
+        local = self.view("highlight", "list", "--since", "2026-09-20 12:00")
+        del self.env["RMEM_TZ"]
+        self.assertEqual([row["highlight_id"] for row in local["rows"]], [second["id"]])
+        self.assertEqual(self.view("highlight", "list", "--since", "100000d")["matching_count"], 2)
 
     def test_old_keyword_lookup_displays_later_correction_outside_filter(self):
         self.claim()

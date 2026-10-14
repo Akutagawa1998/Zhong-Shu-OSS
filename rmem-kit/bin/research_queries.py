@@ -113,6 +113,8 @@ def add_provenance_options(parser):
                         help="structured field stored under 'fields'; decimal numbers become numbers; repeatable")
     parser.add_argument("--no-provenance", action="store_true",
                         help="skip the local Git probe (the code ran on another machine)")
+    parser.add_argument("--allow-sensitive", action="store_true",
+                        help="record text even though it looks like a key, token or password (it cannot be redacted later)")
 
 
 # Selection ------------------------------------------------------------------

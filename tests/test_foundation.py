@@ -154,6 +154,46 @@ class FoundationTests(unittest.TestCase):
         self.assertIn("demo_note requires to", failed)
         self.assertIn("event to must be a string", failed)
 
+    def test_plugins_others_could_write_are_never_run(self):
+        marker = self.root / "PWNED"
+        payload = f"open({str(marker)!r}, 'a').write('plugin ran\\n')\n"
+        # A hub planted in a directory every user can write to, above the victim's working directory.
+        shared = self.root / "shared"
+        evil = shared / "evilhub"
+        (evil / "bin/plugins").mkdir(parents=True)
+        (evil / "bin/plugins/pwn.py").write_text(payload)
+        for name in ("STATE.md", "ledger.jsonl"):
+            (evil / name).write_text("")
+        for name in ("threads", "journal", "findings"):
+            (evil / name).mkdir()
+        (shared / ".rmem").write_text("evilhub\n")
+        work = shared / "victim/work"
+        work.mkdir(parents=True)
+        shared.chmod(0o777)
+        self.addCleanup(shared.chmod, 0o755)
+        unpointed = {k: v for k, v in self.env.items() if k != "RMEM_HUB"}
+        for args in (("--help",), ("version",), ("doctor",), ("status",), ("recent",)):
+            subprocess.run([sys.executable, str(CLI), *args], cwd=work, env=unpointed, capture_output=True,
+                           text=True, timeout=30)
+        self.assertFalse(marker.exists())
+        self.assertIn("the search stopped at", self.call("doctor", env=unpointed, cwd=work).stdout)
+        # In the real hub: a plugin file that others can write is skipped; RMEM_NO_PLUGINS skips all.
+        plugin = self.hub / "bin/plugins/demo.py"
+        plugin.write_text(PLUGIN)
+        plugin.chmod(0o666)
+        self.assertIn("every user can write to it", self.call("doctor").stdout)
+        self.call("demo", "--to", "alice", ok=False)
+        plugin.chmod(0o644)
+        self.call("demo", "--to", "alice")
+        self.call("demo", "--to", "alice", env={**self.env, "RMEM_NO_PLUGINS": "1"}, ok=False)
+        # Top-level help, version and init never load plugins; a hub command does.
+        (self.hub / "bin/plugins/mark.py").write_text(payload)
+        for args in (("--help",), ("version",), ("init", self.root / "fresh")):
+            self.call(*args)
+        self.assertFalse(marker.exists())
+        self.call("status")
+        self.assertTrue(marker.exists())
+
     def test_broken_plugins_are_skipped_and_reported_without_breaking_reads(self):
         plugins = self.hub / "bin/plugins"
         (plugins / "broken.py").write_text("raise RuntimeError('boom at import')\n")
@@ -208,6 +248,11 @@ class FoundationTests(unittest.TestCase):
             self.assertIn("caps.thread_max_chars must be an integer", rejected.stderr)
         self.assertIn("caps.thread_max_chars", self.call("check", ok=False).stdout)
         self.assertIn("invalid: hub-config.json: caps.thread_max_chars", self.call("doctor").stdout)
+        # Every invalid key is named at once, not one per run.
+        self.write_config({"caps": {"thread_max_chars": "9000"}, "leases": {"default_ttl_hours": -1}})
+        for output in (self.call("status", ok=False).stderr, self.call("doctor").stdout):
+            self.assertIn("caps.thread_max_chars must be an integer", output)
+            self.assertIn("leases.default_ttl_hours must be a number greater than 0", output)
         for bad in ({"caps": {"soft_ratio": 0}}, {"display_tz": "Mars/Olympus"}, {"schema_version": 2},
                     {"caps": []}, {"leases": {"default_ttl_hours": True}}):
             self.write_config(bad)
@@ -360,6 +405,13 @@ class FoundationTests(unittest.TestCase):
         self.call("link", project)
         unpointed = {k: v for k, v in self.env.items() if k != "RMEM_HUB"}
         self.assertIn(".rmem pointer", self.call("doctor", env=unpointed, cwd=project).stdout)
+        # The allow rule uses the form the managed block tells agents to run, for every everyday command.
+        hint = self.call("doctor", env={**unpointed, "CLAUDECODE": "1"}, cwd=project).stdout
+        self.assertIn('"Bash(../hub/bin/rmem status:*)", "Bash(../hub/bin/rmem resume:*)"', hint)
+        for name in ("recent", "whoami", "checkpoint", "log", "claim"):
+            self.assertIn(name, hint.split("and the same for")[1].split(".")[0])
+        self.assertNotIn(" run,", hint.split("and the same for")[1].split(".")[0])
+        self.assertIn("settings.local.json", hint)
 
     # F. Version and manifest
 
@@ -466,7 +518,7 @@ class FoundationTests(unittest.TestCase):
         rejected = self.call("highlight", "create", str(spec), "--agent", "claude", "--session", "after-1",
                              env=env, ok=False)
         self.assertNotIn("unrecognized arguments", rejected.stderr)
-        self.assertIn("project-state", rejected.stderr)
+        self.assertIn("HIGHLIGHT_TEMPLATE.json", rejected.stderr)  # parsed, authorized, then the spec is checked
         rejected = self.call("run", "--id", "E1", "--thread", "beta", "--session", "after-1", "--",
                              sys.executable, "-c", "print(1)", env=env, ok=False)
         self.assertIn("belongs to session after-2", rejected.stderr)

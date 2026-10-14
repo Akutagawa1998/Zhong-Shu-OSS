@@ -110,8 +110,10 @@ known corrections visible alongside it.
 so they would never be committed. Hubs installed before 0.4.0 have the
 unanchored rule `runs/` in `.gitignore`, which also matches a selected file under
 `highlights/<ID>/files/.../runs/`; anchor it as `/runs/` or add the files with
-`git add -f`. `rmem check` verifies every highlight (within a 10-second budget),
-fails on one that does not verify, and repeats the ignored-file warning.
+`git add -f`. `rmem check` verifies every highlight (within a 10-second budget;
+`check --records` skips them), fails on one that does not verify, and repeats the
+ignored-file warning. Copied bytes that match the anchored manifest are not
+rescanned for secrets: they are the bytes that were scanned at capture.
 
 ## A readable index
 
@@ -123,7 +125,8 @@ python3 .research-memory/bin/rmem highlight index --write   # save HIGHLIGHTS_IN
 `HIGHLIGHTS_INDEX.md` lists verified highlights newest first by `occurred_at`
 (at most 100 rows) with links to each manifest and to the highlights that
 supersede it. It is generated from the manifests: regenerate it instead of
-editing it. Once the file exists, `highlight create` refreshes it.
+editing it. Once the file exists, `highlight create` refreshes it after the
+highlight is recorded, holding only the shared hub lock while it rebuilds.
 
 ## Recover into a separate directory
 

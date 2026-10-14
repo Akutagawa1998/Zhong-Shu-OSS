@@ -105,7 +105,7 @@ def load_config(hub: Path) -> dict:
         try:
             _CONFIG_CACHE[key] = rmem_config.load(hub) + (None,)
         except rmem_config.ConfigError as exc:
-            _CONFIG_CACHE[key] = (None, [], f"{exc}; fix or remove that key (rmem doctor lists all configuration problems)")
+            _CONFIG_CACHE[key] = (None, [], f"{exc}; fix or remove each key named here (rmem doctor lists the same problems)")
     config, _, error = _CONFIG_CACHE[key]
     if error:
         raise RmemError(error)
@@ -188,14 +188,22 @@ def regex(value: str):
         raise argparse.ArgumentTypeError(f"invalid regex: {exc}") from exc
 
 
-def zoned_timestamp(value: str):
+def original_time(value, config=None) -> str:
+    """--event-time: ISO 8601 with an offset (kept as given) or a time in the display zone; never an age,
+    because it says when something happened."""
+    text = str(value).strip()
+    if RELATIVE_TIME.fullmatch(text):
+        raise RmemError("--event-time is when the event happened, not an age: give 2026-10-14 09:00 (display zone) "
+                        "or ISO 8601 with an offset such as 2026-10-14T09:00-07:00")
     try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected an ISO 8601 timestamp with a timezone") from exc
+        raise RmemError(f"cannot read --event-time {clipped(text, 80)!r}; give 2026-10-14 09:00 (display zone) "
+                        "or ISO 8601 with an offset such as 2026-10-14T09:00-07:00") from exc
     if parsed.tzinfo is None:
-        raise argparse.ArgumentTypeError("timestamp must include a timezone")
-    return parsed
+        zone = display_zone(config)
+        parsed = parsed.replace(tzinfo=zone) if zone else parsed.astimezone()
+    return parsed.isoformat()
 
 
 def one_line(value: str, name: str, limit: int = 1000) -> str:
@@ -355,14 +363,40 @@ def pointer_target(pointer: Path) -> Path:
     return (target if target.is_absolute() else pointer.parent / target).resolve()
 
 
+def foreign_reason(info, strict: bool = False) -> str:
+    """Why a file or directory (an os.stat result) may hold something another user placed, or ''.
+    Owned by this user or root and not writable by others; strict (code to run) also refuses group write."""
+    if info.st_uid not in (os.geteuid(), 0):
+        return "another user owns it"
+    if info.st_mode & stat.S_IWOTH:
+        return "every user can write to it"
+    if info.st_mode & stat.S_IWGRP and (strict or info.st_uid != os.geteuid()):
+        return "its group can write to it"
+    return ""
+
+
 def discover_hub():
-    """Return (unvalidated hub path, how it was found): RMEM_HUB, a .rmem pointer, or the working directory."""
+    """Return (unvalidated hub path, how it was found): RMEM_HUB, a .rmem pointer, or the working directory.
+    The upward search stops at a directory that another user could have written to (like git's
+    safe.directory), so a hub or .rmem planted in a shared directory such as /tmp is never used."""
     if os.environ.get("RMEM_HUB"):
         return Path(os.environ["RMEM_HUB"]).expanduser().resolve(), "RMEM_HUB"
     current = Path.cwd().resolve()
     for directory in (current, *current.parents):
+        try:
+            problem = foreign_reason(directory.stat())
+        except OSError as exc:
+            problem = f"it cannot be read ({exc.strerror})"
+        if problem:
+            raise RmemError(f"no hub found: the search stopped at {directory} because {problem}, so a hub or .rmem "
+                            "there could have been placed by someone else; set RMEM_HUB or run `rmem link PROJECT` "
+                            "from the hub")
         pointer = directory / ".rmem"
         if pointer.exists() or pointer.is_symlink():
+            problem = foreign_reason(pointer.lstat())
+            if problem:
+                raise RmemError(f"refusing the hub pointer {pointer}: {problem}; make it yours and not writable by "
+                                "others (chmod go-w), or set RMEM_HUB")
             return pointer_target(pointer), f".rmem pointer {pointer}"
         if (directory / "STATE.md").is_file() and (directory / "ledger.jsonl").exists():
             return directory, f"working directory {directory}"
@@ -499,13 +533,38 @@ def module_table() -> dict:
     return _MODULE_TABLE
 
 
+def plugin_source(path: Path):
+    """(source bytes, '') of a plugin file opened without following links, or (None, why it is skipped).
+    The bytes that were checked are the bytes that run."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except OSError as exc:
+        return None, f"cannot open it ({exc.strerror})"
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None, "a plugin must be a regular file named like my_feature.py"
+        problem = foreign_reason(info, strict=True)
+        if problem:
+            return None, f"{problem}; a plugin runs as you, so only you may be able to change it (chmod go-w)"
+        return stream.read(), ""
+
+
 def load_plugins(hub: Path) -> None:
-    """Import <hub>/bin/plugins/*.py after the built-in modules; skip and record broken ones."""
+    """Import <hub>/bin/plugins/*.py after the built-in modules; skip and record broken or unsafe ones.
+    A plugin runs with the caller's permissions, so the hub, bin/, bin/plugins/ and the file itself must be
+    owned by this user (or root) and not writable by its group or other users."""
     global _MODULE_TABLE
     directory = hub / "bin" / "plugins"
     if directory.is_symlink() or not directory.is_dir():
         return
     try:
+        for place in (hub, hub / "bin", directory):
+            problem = foreign_reason(os.stat(place), strict=True)
+            if problem:
+                BROKEN_MODULES["plugins/"] = {"origin": "plugin", "error": f"no plugin loaded: {place}: {problem}; "
+                                              "plugins run as you, so make it yours and not writable by others"}
+                return
         paths = sorted(directory.iterdir())
     except OSError as exc:
         BROKEN_MODULES["plugins/"] = {"origin": "plugin", "error": f"cannot list plugins: {exc}"}
@@ -517,16 +576,42 @@ def load_plugins(hub: Path) -> None:
         if not PLUGIN_FILE.fullmatch(path.name) or path.is_symlink() or not path.is_file():
             record_broken(entry, "skipped: a plugin must be a regular file named like my_feature.py")
             continue
+        source, problem = plugin_source(path)
+        if problem:
+            record_broken(entry, "skipped: " + problem)
+            continue
         try:
-            spec = importlib.util.spec_from_file_location(f"rmem_plugin_{path.stem}", path)
+            spec = importlib.util.spec_from_loader(f"rmem_plugin_{path.stem}", loader=None, origin=str(path))
             module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            module.__file__ = str(path)
+            exec(compile(source, str(path), "exec"), module.__dict__)
         except (Exception, SystemExit) as exc:
             record_broken(entry, f"skipped: import failed: {type(exc).__name__}: {exc}")
             continue
         entry.module = module
         PLUGINS.append(entry)
     _MODULE_TABLE = None
+
+
+def plugin_hub(argv):
+    """The validated hub whose plugins this command may load, or None: never with RMEM_NO_PLUGINS, for
+    top-level --help, init or version, or for a hub that does not validate."""
+    if os.environ.get("RMEM_NO_PLUGINS"):
+        return None
+    tokens = iter(argv)
+    word = None
+    for token in tokens:
+        if token in ("--agent", "--session"):
+            next(tokens, None)
+        elif not token.startswith(("--agent=", "--session=")):
+            word = None if token.startswith("-") else token
+            break
+    if word in (None, "init", "version"):
+        return None
+    try:
+        return validate_hub(discover_hub()[0])
+    except (RmemError, OSError, UnicodeError, ValueError):
+        return None  # no hub yet, or a hub problem that the command itself reports
 
 
 def section_lines(ctx, hook: str) -> list:
@@ -594,7 +679,7 @@ def event_problem(event) -> str:
                 or not re.fullmatch(r"[0-9a-f]{64}", str(source.get("sha256", "")))
                 for source in event["sources"]):
             return "invalid source evidence records"
-    for name in ("argv", "artifacts"):
+    for name in ("argv", "artifacts", "redacted"):
         if name in event and (not isinstance(event[name], list) or
                               any(not isinstance(value, str) for value in event[name])):
             return f"event {name} must be a list of strings"
@@ -1382,13 +1467,6 @@ def cmd_highlight(a):
                                        "captured_at": receipt["captured_at"], "note": receipt["summary"]})
             result = {**receipt, "event_id": event["event_id"], "sequence": event["sequence"],
                       "limits": "Snapshot recorded; evidence status is preserved, not upgraded to scientific acceptance."}
-            index = safe_path(hub, highlights.INDEX_NAME)
-            if index.is_file():
-                try:  # WHY: an index that exists is kept current; a failure never undoes the recorded highlight.
-                    atomic_write(index, highlights.index_text(hub, list(events_locked(hub))))
-                    result["index"] = f"{highlights.INDEX_NAME} updated"
-                except (ValueError, OSError) as exc:
-                    result["index"] = f"{highlights.INDEX_NAME} not updated: {clipped(exc, 300)}"
         elif a.highlight_command == "index":
             text = highlights.index_text(hub, events)
             if a.write:
@@ -1399,6 +1477,9 @@ def cmd_highlight(a):
                 print(f"\n(dry run: `rmem highlight index --write` saves this as {highlights.INDEX_NAME})")
             return 0
         elif a.highlight_command == "list":
+            config = config_report(hub)[0]
+            a.since = parse_user_time(a.since, config) if a.since else None
+            a.until = parse_user_time(a.until, config) if a.until else None
             if a.since and a.until and a.since > a.until:
                 raise RmemError("--since must not be after --until")
             result = highlights.list_view(hub, events, a)
@@ -1415,6 +1496,16 @@ def cmd_highlight(a):
                 ignored = highlights.ignored_snapshot_files(hub, [a.identifier]).get(a.identifier)
                 if ignored:
                     result["warnings"] = [highlights.ignored_warning(a.identifier, ignored)]
+    index = safe_path(hub, highlights.INDEX_NAME)
+    if creating and index.is_file():
+        # WHY: rebuilding the index verifies every highlight, so it runs under the shared lock (other writers
+        # wait only for the write itself); appends need the exclusive lock, so no event is missed.
+        try:  # an index that exists is kept current; a failure never undoes the recorded highlight.
+            with hub_lock(hub, shared=True):
+                atomic_write(index, highlights.index_text(hub, list(events_locked(hub))))
+            result["index"] = f"{highlights.INDEX_NAME} updated"
+        except (ValueError, OSError, RmemError) as exc:
+            result["index"] = f"{highlights.INDEX_NAME} not updated: {clipped(exc, 300)}"
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
 
@@ -1569,13 +1660,7 @@ def build_log_event(a, who: dict, config=None, hub=None) -> dict:
         extra.update(queries.stored_fields("body", body))
         texts["body"] = body
     if get("event_time"):
-        try:
-            timestamp = dt.datetime.fromisoformat(a.event_time.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise RmemError("--event-time must be an ISO 8601 timestamp with a timezone") from exc
-        if timestamp.tzinfo is None:
-            raise RmemError("--event-time must include a timezone")
-        event["event_time"] = timestamp.isoformat()
+        event["event_time"] = original_time(a.event_time, config)
     metrics = parse_metrics(get("metric"))
     if metrics:
         event["metrics"] = metrics
@@ -1599,8 +1684,28 @@ def build_log_event(a, who: dict, config=None, hub=None) -> dict:
         if code.get("commit") and "commit" not in event and not event.get("code_ref"):
             event.update(commit=code["commit"], dirty=code["dirty"])
     draft = queries.Draft(event, texts)
+    if not get("allow_sensitive"):
+        refuse_sensitive(sensitive_fields(draft, draft.bodies))
     preflight_event(draft)
     return draft
+
+
+def sensitive_fields(event: dict, texts=None) -> list:
+    """Names of the event's text fields (and note or command texts) that look like a key, token or password."""
+    candidates = {name: event.get(name) for name in ("note", "hyp", "where", "cmd", "workdir", "code_ref", "supersedes")}
+    candidates["argv"] = "\n".join(event.get("argv") or [])
+    candidates.update({f"--set {key}": f"{key}={value}" for key, value in (event.get("fields") or {}).items()})
+    candidates.update({("--note-file" if name == "body" else "--cmd-file or long command"): text
+                       for name, text in (texts or {}).items()})
+    return [name for name, value in candidates.items() if isinstance(value, str) and highlights.SECRET_TEXT.search(value)]
+
+
+def refuse_sensitive(names) -> None:
+    if names:
+        raise RmemError(f"refusing to record text that looks like a key, token or password in {', '.join(names)} (the "
+                        "value is not printed). Ledger lines and committed notes cannot be redacted without rewriting "
+                        "history: refer to the secret by name instead (for example $HF_TOKEN), or pass "
+                        "--allow-sensitive if it is not a secret. Nothing was recorded")
 
 
 def preflight_event(event: dict) -> None:
@@ -1683,6 +1788,8 @@ def cmd_capture(a):
 def cmd_note(a):
     hub, who = find_hub(), actor(a, required=True)
     one_line(a.text, "note", 4000)
+    if not a.allow_sensitive and highlights.SECRET_TEXT.search(a.text):
+        refuse_sensitive(["the journal note"])
     # WHY: events are stored in UTC, so journal days follow the UTC date too.
     name = f"{dt.datetime.now(dt.timezone.utc).date().isoformat()}-{who['agent']}-{who['session']}.md"
     with hub_lock(hub):
@@ -1706,8 +1813,15 @@ def cmd_run(a):
     code = provenance(Path.cwd(), hub)  # The experiment must retain its starting revision.
     run_id = uuid.uuid4().hex
     relative_log = f"runs/{a.id}/{run_id}.log"
+    # WHY: the command runs as given, but a ledger line cannot be redacted later, so secrets are recorded masked.
+    recorded_argv = [highlights.redact_secrets(arg) for arg in command]
     common = {**who, **metadata, "id": a.id, "thread": a.thread, "run_id": run_id,
-              "log": relative_log, "argv": command, "provenance": code}
+              "log": relative_log, "argv": recorded_argv, "provenance": code}
+    if recorded_argv != command:
+        common["redacted"] = ["argv"]
+        print("rmem: warning: the command contains text that looks like a key, token or password; it runs unchanged, "
+              "but the ledger records it as <redacted>. Pass secrets through the environment, not the command line",
+              file=sys.stderr)
     if code.get("commit"):
         common.update(commit=code["commit"], dirty=code["dirty"])
     # Reserve space for timestamps, errors, and terminal fields before launching.
@@ -1853,6 +1967,8 @@ def manifest_changes(hub: Path, manifest: dict) -> list:
 def cmd_check(a):
     hub = find_hub()
     config, config_error, config_warnings = config_report(hub)
+    if a.require_records_since is not None:
+        a.require_records_since = parse_user_time(a.require_records_since, config)
     caps = config["caps"]
     out, failures = Output(caps["output_max_chars"]), 0
 
@@ -1916,6 +2032,10 @@ def cmd_check(a):
                            "keep project changes in hub-config.json or bin/plugins/ so an upgrade can replace kit files")
                 if len(changes) > 10:
                     report("warn", f"{len(changes)} kit files differ from {MANIFEST_NAME}; showing the first 10 (rmem version lists them)")
+            for project, canonical in stale_link_blocks(hub, events):
+                report("warn", f"the rmem block in {project / 'AGENTS.md'} differs from what this kit writes (for example "
+                       f"after an upgrade); refresh it with `rmem link {'--canonical ' if canonical else ''}"
+                       f"{shlex.quote(str(project))}`")
         imports = {}
         active = set()
         event_ids, sequences = set(), set()
@@ -1985,6 +2105,67 @@ def append_block(text: str, block: str) -> str:
     return text + separator + block
 
 
+def link_executable(hub: Path, project: Path, canonical: bool) -> str:
+    """How the managed block tells agents in `project` to run this hub's CLI."""
+    if canonical:
+        return '"$(cat .rmem)/bin/rmem"'
+    return shlex.quote(str(Path(os.path.relpath(hub, project)) / "bin" / "rmem"))
+
+
+def link_block(hub: Path, project: Path, canonical: bool) -> str:
+    """The managed RMEM block that `rmem link` writes into the project's AGENTS.md."""
+    relative = os.path.relpath(hub, project)
+    executable = link_executable(hub, project, canonical)
+    if canonical:
+        where = ("The canonical memory hub is the absolute path stored in `.rmem` "
+                 "(one per checkout and device, not tracked by Git).\n"
+                 f"From this directory, run `{executable} status`, then read `AGENTS.md` in that hub.\n")
+    else:
+        where = (f"The memory hub is `{relative}`, relative to this project directory.\n"
+                 f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n")
+    return (f"{BLOCK_START}\n## Shared research memory (rmem)\n{where}"
+            f"After a compaction, a resume or a fork, run `{executable} resume` before anything else.\n"
+            "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
+            "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
+            "A subagent or parallel worker inside one conversation shares its ID, so it passes its own `--session ID`.\n"
+            f"After a fork, run `{executable} session start --parent OLD-SESSION`; `{executable} whoami` shows the identity in use.\n"
+            "Use the project's metadata index to select the relevant short thread first.\n"
+            f"Then use `{executable} catalog --query TOPIC` and `show EXACT_ID` before opening exact cited evidence.\n"
+            "Keep one canonical writable hub; a code worktree or remote worker is not a second memory authority.\n"
+            f"Run noisy commands through `{executable} run`; query evidence instead of pasting raw logs.\n{BLOCK_END}\n")
+
+
+def linked_projects(hub: Path, events) -> list:
+    """[(project, canonical)] from the latest link event per project whose .rmem still points to this hub."""
+    latest = {}
+    for event in events:
+        if event.get("kind") == "link" and isinstance(event.get("where"), str):
+            latest[event["where"]] = bool(event.get("canonical"))
+    found = []
+    for where, canonical in latest.items():
+        project = Path(where)
+        try:
+            if pointer_target(project / ".rmem") == hub:
+                found.append((project, canonical))
+        except (OSError, RmemError, UnicodeError):
+            continue
+    return found
+
+
+def stale_link_blocks(hub: Path, events, limit: int = 10) -> list:
+    """[(project, canonical)] whose managed block differs from what `rmem link` writes now (after an upgrade)."""
+    stale = []
+    for project, canonical in linked_projects(hub, events)[:limit]:
+        try:
+            text = (project / "AGENTS.md").read_text(encoding="utf-8")
+            span = marker_span(text, str(project / "AGENTS.md"))
+        except (OSError, RmemError, UnicodeError):
+            continue
+        if span and text[span[0]:span[1]] != link_block(hub, project, canonical):
+            stale.append((project, canonical))
+    return stale
+
+
 def cmd_link(a):
     hub, who = find_hub(), actor(a)
     project = Path(a.project_dir).expanduser().resolve()
@@ -2007,25 +2188,7 @@ def cmd_link(a):
         ctext = claude.read_text(encoding="utf-8") if claude.exists() else ""
         span = marker_span(text, "AGENTS.md")
         marker_span(ctext, "CLAUDE.md")
-        if a.canonical:
-            executable = '"$(cat .rmem)/bin/rmem"'
-            where = ("The canonical memory hub is the absolute path stored in `.rmem` "
-                     "(one per checkout and device, not tracked by Git).\n"
-                     f"From this directory, run `{executable} status`, then read `AGENTS.md` in that hub.\n")
-        else:
-            executable = shlex.quote(str(Path(relative) / "bin" / "rmem"))
-            where = (f"The memory hub is `{relative}`, relative to this project directory.\n"
-                     f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n")
-        block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n{where}"
-                 f"After a compaction, a resume or a fork, run `{executable} resume` before anything else.\n"
-                 "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
-                 "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
-                 "A subagent or parallel worker inside one conversation shares its ID, so it passes its own `--session ID`.\n"
-                 f"After a fork, run `{executable} session start --parent OLD-SESSION`; `{executable} whoami` shows the identity in use.\n"
-                 "Use the project's metadata index to select the relevant short thread first.\n"
-                 f"Then use `{executable} catalog --query TOPIC` and `show EXACT_ID` before opening exact cited evidence.\n"
-                 "Keep one canonical writable hub; a code worktree or remote worker is not a second memory authority.\n"
-                 f"Run noisy commands through `{executable} run`; query evidence instead of pasting raw logs.\n{BLOCK_END}\n")
+        block = link_block(hub, project, a.canonical)
         updated = text[:span[0]] + block + text[span[1]:] if span else append_block(text, block)
         if not re.search(r"(?m)^\s*@AGENTS\.md\s*$", ctext):
             ctext = append_block(ctext, "@AGENTS.md\n\nRead AGENTS.md in this directory for the shared memory protocol.\n")
@@ -2307,12 +2470,39 @@ def cmd_doctor(a):
         out.add(f"- Codex: make the hub a writable root instead of approving every rmem command, for example "
                 f"`codex --add-dir {where}` (or list it under sandbox_workspace_write.writable_roots).")
     if harness in ("claude", "unknown"):
-        out.add(f"- Claude Code: allow this hub's CLI in .claude/settings.json permissions, for example "
-                f"\"Bash(python3 {where}/bin/rmem status:*)\" and the same for log, claim, release, note and check; "
-                f"start with `claude --add-dir {where}` when the hub is outside the project. "
-                "Do not allow `rmem run` broadly: it runs arbitrary commands.")
+        executable, note = allow_prefix(hub)
+        first = ", ".join(f'"Bash({executable} {name}:*)"' for name in ALLOW_COMMANDS[:2])
+        out.add(f"- Claude Code: allow this hub's CLI in .claude/settings.local.json permissions, one rule per command "
+                f"in the form agents run it from here: {first}, and the same for {', '.join(ALLOW_COMMANDS[2:])}. "
+                f"Give --session after the command name (`{executable} log --session S ...`): an identity before it "
+                f"changes the prefix, so the rule no longer matches. {note}Start with `claude --add-dir {where}` when "
+                "the hub is outside the project. Do not allow `rmem run` broadly: it runs arbitrary commands.")
     out.emit()
     return 0
+
+
+# Everyday commands for a Claude Code allow rule; `run` is left out on purpose (it runs any command).
+ALLOW_COMMANDS = ("status", "resume", "recent", "show", "catalog", "inbox", "whoami", "pending", "checkpoint",
+                  "log", "capture", "claim", "release", "note", "request", "ack", "close", "check")
+
+
+def allow_prefix(hub):
+    """(the command prefix agents use for this hub from the working directory, a note about it). A relative
+    link uses the relative path that the managed block writes; a canonical link's "$(cat .rmem)" form holds
+    a command substitution that no prefix rule matches, so it gets this device's absolute path."""
+    absolute = shlex.quote(str(Path(hub or "<hub>") / "bin" / "rmem"))
+    if hub is None:
+        return absolute, ""
+    try:
+        pointer = Path.cwd() / ".rmem"
+        if pointer.is_file() and not pointer.is_symlink() and pointer_target(pointer) == hub:
+            if Path(pointer.read_text(encoding="utf-8").strip()).expanduser().is_absolute():
+                return absolute, ('The block\'s "$(cat .rmem)/bin/rmem" form cannot be matched by a prefix rule, '
+                                  "so run the absolute path shown here on this device. ")
+            return link_executable(hub, Path.cwd().resolve(), False), ""
+    except (OSError, RmemError, UnicodeError):
+        pass
+    return absolute, ""
 
 
 def add_metadata(parser):
@@ -2420,8 +2610,8 @@ def build_parser():
     h.add_argument("-n", type=count, default=10)
     h.add_argument("--query")
     h.add_argument("--time-field", choices=("occurred_at", "captured_at"), default="occurred_at")
-    h.add_argument("--since", type=zoned_timestamp)
-    h.add_argument("--until", type=zoned_timestamp, help="inclusive cutoff; -n 1 selects latest highlight at/before it")
+    h.add_argument("--since", help="at or after: local time (2026-10-14 09:00), ISO 8601 with offset, or an age such as 3d")
+    h.add_argument("--until", help="inclusive cutoff (same formats as --since); -n 1 selects latest highlight at/before it")
     h.set_defaults(fn=cmd_highlight)
     for name in ("show", "verify", "restore"):
         h = highlight_commands.add_parser(name)
@@ -2460,12 +2650,15 @@ def build_parser():
     p.add_argument("--record", help="validated structured research record JSON; requires --thread")
     p.add_argument("--source-id")
     p.add_argument("--source-namespace")
-    p.add_argument("--event-time", help="original ISO 8601 event time with timezone; ts remains ingestion time")
+    p.add_argument("--event-time", help="when the event happened: local time (2026-10-14 09:00) or ISO 8601 with offset; "
+                   "ts remains ingestion time")
     p.add_argument("--supersedes", help="stable event/source-record pointer corrected by this event")
     add_metadata(p)
     p.set_defaults(fn=cmd_log)
     p = commands.add_parser("note", help="append a note to this session's journal")
     p.add_argument("text")
+    p.add_argument("--allow-sensitive", action="store_true",
+                   help="write the note even though it looks like a key, token or password")
     p.set_defaults(fn=cmd_note)
     p = commands.add_parser("run", help="capture a command, its starting code state, and a bounded digest")
     p.add_argument("--id", required=True, type=identifier)
@@ -2488,8 +2681,8 @@ def build_parser():
     p.set_defaults(fn=cmd_capture, kind="exp")
     p = commands.add_parser("check", help="check caps, claim metadata, and ledger integrity")
     p.add_argument("--records", action="store_true", help="only ledger/record integrity and structured-record coverage")
-    p.add_argument("--require-records-since", type=zoned_timestamp,
-                   help="require records on semantic events ingested at or after this zoned ISO timestamp")
+    p.add_argument("--require-records-since", metavar="TIME",
+                   help="require records on semantic events ingested at or after this time (same formats as recent --since)")
     p.set_defaults(fn=cmd_check)
     p = commands.add_parser("link", help="atomically link a project while preserving its existing instructions")
     p.add_argument("project_dir")
@@ -2528,10 +2721,12 @@ def build_parser():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    try:
-        load_plugins(discover_hub()[0])
-    except (RmemError, OSError, UnicodeError, ValueError):
-        pass  # no hub yet (init) or a hub problem that the command itself reports
+    hub = plugin_hub(argv)
+    if hub is not None:
+        try:
+            load_plugins(hub)
+        except (OSError, UnicodeError, ValueError) as exc:
+            BROKEN_MODULES["plugins/"] = {"origin": "plugin", "error": f"plugins not loaded: {clipped(exc, 300)}"}
     parser = build_parser()
     problem = command_problem(parser, argv)
     if problem:
@@ -2564,7 +2759,8 @@ core = SimpleNamespace(
     provenance=provenance, source_records=source_records, kit_root=kit_root, kit_version=kit_version,
     add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub,
     load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases,
-    section_lines=section_lines, event_problem=event_problem, kit_files=KIT_FILES, kit_helpers=KIT_HELPERS)
+    section_lines=section_lines, event_problem=event_problem, kit_files=KIT_FILES, kit_helpers=KIT_HELPERS,
+    linked_projects=linked_projects)
 
 
 if __name__ == "__main__":

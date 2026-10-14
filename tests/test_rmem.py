@@ -417,8 +417,11 @@ class RmemTests(unittest.TestCase):
         self.assertEqual(event["sources"][0]["relative_path"], "old.log")
         self.assertEqual(event["sources"][0]["base"], str(self.root))
         self.assertEqual(event["supersedes"], "legacy:record-1")
-        for invalid in ("yesterday", "2020-01-02T03:04:05"):
-            self.call("log", "--event-time", invalid, ok=False)
+        for invalid in ("yesterday", "2h"):
+            self.assertIn("--event-time", self.call("log", "--event-time", invalid, ok=False).stderr)
+        # A time without an offset is read in the display zone, as CONFIG.md promises for every time option.
+        self.call("log", "--event-time", "2020-01-02 03:04", env={**self.env, "RMEM_TZ": "America/Los_Angeles"})
+        self.assertEqual(self.events()[-1]["event_time"], "2020-01-02T03:04:00-08:00")
 
     def test_metadata_shape_and_unicode_claim_notes(self):
         self.call("claim", "unicode", "--note", "🧪" * 1000)
