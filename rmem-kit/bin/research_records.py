@@ -86,7 +86,7 @@ def validate_record(r):
             if a['availability'] in {'observed_local','verified_remote'}:require(a['checked_at'] is not None,'observed artifact needs checked_at')
         require(bool(r['artifacts']) or bool(r['gaps']),'artifact locations or explicit gaps required')
         encoded=json.dumps(r,ensure_ascii=False,allow_nan=False)
-        require(len(encoded)<=RECORD_LIMIT,'record exceeds48k; use evidence pointers')
+        require(len(encoded)<=RECORD_LIMIT,f'record exceeds {RECORD_LIMIT:,} characters; move detail into evidence files and cite them')
     except (ValueError,TypeError,KeyError,OverflowError) as e:
         return str(e)
     return ''
@@ -145,7 +145,7 @@ def bounded(view, list_key=None):
             view[list_key].pop();view['truncated']=True
         return view
     if len(json.dumps(view,ensure_ascii=False))<=VIEW_LIMIT:return view
-    return {'error':'Selected view exceeds12000characters; use --section record|sources|history or exact event_id.',
+    return {'error':f'Selected view exceeds {VIEW_LIMIT:,} characters; use --section record, sources or history, or an exact event_id.',
             'identifier':view.get('identifier'),'available_events':view.get('history',[])[:5],
             'record_file_paths':view.get('record_file_paths',[]), 'source_file_paths':view.get('source_file_paths',[]),
             'limits':'No scientific fields were silently dropped. Read the named small record or a narrower section.'}

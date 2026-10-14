@@ -1,0 +1,63 @@
+# Project plugins
+
+Put project-specific extensions here instead of editing kit files. The kit's
+`bin/` files are recorded in `.kit-manifest.json`; `rmem check` warns when one
+of them changes, and an upgrade can replace them. Files in this folder are yours.
+
+`rmem` imports every `bin/plugins/<name>.py` (a regular file whose name starts
+with a letter and uses only letters, digits and underscores) after its built-in
+feature modules, in name order. A plugin is ordinary Python code that runs with
+your permissions whenever `rmem` runs in this hub: review it like any script.
+Use the Python standard library only.
+
+## What a plugin may define
+
+Every name is optional.
+
+```python
+EVENT_KINDS = {"handoff_note"}          # new ledger kinds this plugin writes
+EVENT_STRING_FIELDS = {"to"}            # optional event fields that must be strings
+
+def validate_event(event):              # called for every ledger event
+    return ""                           # "" when fine, otherwise a one-line problem
+
+def register(commands, core):           # add subcommands to the argparse subparsers
+    p = commands.add_parser("handoff", help="...")
+    p.set_defaults(fn=lambda a: run_handoff(a, core))
+
+def status_sections(ctx):               # extra lines near the top of `rmem status`
+    return []
+
+def check_problems(ctx):                # (level, message) pairs for `rmem check`
+    return [("warn", "...")]            # level is "fail", "warn" or "info"
+```
+
+`ctx` has `hub`, `events` (the ledger already read under the lock: do not read
+it again), `config` (merged `hub-config.json`), `who` (agent/session, possibly
+empty), `core` and `args`.
+
+`core` is the stable surface of `bin/rmem`: `RmemError`, `find_hub`,
+`validate_hub`, `hub_lock`, `events_locked`, `append_locked`, `actor`,
+`one_line`, `identifier`, `count`, `regex`, `safe_path`, `atomic_write`,
+`open_regular`, `bounded_lines`, `text_chars`, `text_excerpt`, `Output`,
+`clipped`, `fmt_event`, `now`, `load_config`, `display_time`, `parse_user_time`,
+`consistency_preflight`, `authorize_thread_write`, `describe_owner`,
+`thread_visible`, `run_git`, `provenance`, `source_records`, `kit_root` and
+`kit_version`. Write to the ledger only through `append_locked` while holding
+`hub_lock(hub)`, and ask `authorize_thread_write` before writing for a thread.
+
+## Rules that keep the hub safe
+
+- A plugin that fails to import, or whose hook raises, is skipped. `rmem doctor`
+  and `rmem check` report it; read-only commands keep working.
+- A plugin cannot replace a core command; such a registration is undone and
+  reported.
+- `--agent` and `--session` are added to every top-level command, so they work
+  before or after the command name. Nested subcommands inside a plugin should call
+  `core.add_identity_options(parser)` themselves.
+- Keep output bounded (`core.Output`) and never rewrite past ledger events:
+  corrections are new events.
+- Plugin settings can live in `hub-config.json` under a key group named after the
+  plugin. Declare it at import time with
+  `rmem_config.add_group("my_plugin", {"limit": 5}, {"limit": rmem_config.integer(1)})`;
+  undeclared keys only produce a `warn:` line in `rmem check`.

@@ -260,8 +260,14 @@ def history_relationship(frozen, live, identity, manifest_hash):
     """Require unchanged prefix or byte-identical UUID ordered subsequence."""
     def rows(data):
         result = []
-        for line in data.splitlines(keepends=True):
+        lines = data.splitlines(keepends=True)
+        for index, line in enumerate(lines):
             if line.strip():
+                if index == len(lines) - 1 and not line.endswith(b"\n"):
+                    try:
+                        parse_json(line)
+                    except ValueError:
+                        break  # an append in progress, seen by a reader without the hub lock
                 event = parse_json(line)
                 need(isinstance(event, dict), "live ledger prefix verification requires JSON event objects")
                 result.append((line, event))
