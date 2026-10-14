@@ -26,5 +26,9 @@
   "storage": {
     "hub_warn_mb": 200,
     "file_warn_mb": 5
+  },
+  "resume": {
+    "max_chars": 6000,
+    "recent_events": 8
   }
 }

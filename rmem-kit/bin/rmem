@@ -36,11 +36,13 @@ from research_records import (catalog_view, coverage_view, load_record_file,
 import research_highlights as highlights
 from research_consistency import (RESOURCE_PREFIX, claim_issues, lease_state, ownership_history,
                                   same_owner, session_activity)
+import research_handoff as handoff
 import research_identity as identity
 import rmem_config
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
-FEATURE_MODULES = [identity]
+# WHY: handoff comes first so requests addressed to the caller lead the module lines in status.
+FEATURE_MODULES = [handoff, identity]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -691,7 +693,7 @@ def fmt_event(event: dict, config=None) -> str:
     if event.get("session"):
         who += " s=" + clipped(event["session"], 128)
     bits = [stamp, who, event["kind"]]
-    for name in ("id", "thread", "resource", "status", "job_id"):
+    for name in ("id", "thread", "resource", "to", "status", "job_id"):
         if event.get(name):
             bits.append(f"{name}={clipped(event[name], 100)}")
     if event.get("metrics"):
@@ -1784,6 +1786,7 @@ def cmd_link(a):
         block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n"
                  f"The memory hub is `{relative}`, relative to this project directory.\n"
                  f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n"
+                 f"After a compaction, a resume or a fork, run `{executable} resume` before anything else.\n"
                  "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
                  "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
                  f"After a fork, run `{executable} session start --parent OLD-SESSION`; `{executable} whoami` shows the identity in use.\n"
@@ -1812,7 +1815,8 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
              ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
-               "research_consistency.py", "context_reader.py", "rmem_config.py", "research_identity.py")
+               "research_consistency.py", "context_reader.py", "rmem_config.py", "research_identity.py",
+               "research_handoff.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
                 (None, "__pycache__/"))
@@ -1877,7 +1881,7 @@ def cmd_init(a):
 def memory_path(value: str) -> bool:
     path = Path(value)
     return (value in ("STATE.md", "MAP.md", "ledger.jsonl") or
-            len(path.parts) >= 2 and path.parts[0] in ("threads", "findings", "journal")
+            len(path.parts) >= 2 and path.parts[0] in ("threads", "findings", "journal", "lessons")
             and (path.suffix == ".md" or path.name == ".gitkeep"))
 
 
@@ -1895,7 +1899,7 @@ def cmd_sync(a):
             raise RmemError("unrelated staged files would be committed: " + clipped(", ".join(unrelated), 1000))
         paths = {name for name in run_git(hub, "ls-files", "-z").stdout.split("\0") if name and memory_path(name)}
         paths.update(name for name in ("STATE.md", "MAP.md", "ledger.jsonl") if safe_path(hub, name).exists())
-        for directory in ("threads", "findings", "journal"):
+        for directory in ("threads", "findings", "journal", "lessons"):
             for path in safe_path(hub, directory).rglob("*"):
                 relative = str(path.relative_to(hub))
                 if path.is_symlink():
@@ -2260,7 +2264,8 @@ core = SimpleNamespace(
     describe_owner=describe_owner, thread_visible=thread_visible, run_git=run_git,
     provenance=provenance, source_records=source_records, kit_root=kit_root, kit_version=kit_version,
     add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub,
-    load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases)
+    load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases,
+    section_lines=section_lines)
 
 
 if __name__ == "__main__":

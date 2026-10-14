@@ -60,7 +60,15 @@ A JSON object whose keys are the project's session roles, for example
 `{"writer": "paper text", "torch": "cluster jobs"}`; the values are free notes.
 `rmem session start --role R` and `session update --role R` accept only these
 keys when the object is not empty. With no roles configured, any role text is
-recorded with a warning. Request addressing (`role:R`) uses the same names.
+recorded with a warning. Request addressing (`role:R`) and lessons
+(`--applies-to role:R`) use the same names.
+
+A value may instead be an object with a `threads` list, for example
+`{"exec-7b": {"note": "7B runs", "threads": ["internalization-7b"]}}`. Requests
+addressed to those threads (`thread:T`) then reach every session with that role
+in `rmem status`, `rmem inbox` and `rmem resume`, and lessons for those threads
+apply to it, whether or not it holds the thread's lease. `rmem check` warns when
+`threads` is not a list of thread slugs.
 
 ## `leases`
 
@@ -77,7 +85,22 @@ taken over with `rmem claim SLUG --takeover --reason TEXT`. Claims made before
 
 | Key | Default | Meaning |
 |---|---|---|
-| `requests.ack_warn_days` | 2 | days an unacknowledged request may wait before a warning (0 or more) |
+| `requests.ack_warn_days` | 2 | days an open request may wait for `rmem ack` before `rmem check` warns (0 or more) |
+
+The warning names the request, its addressee and its age. Acknowledging or
+closing the request stops the warning. See [HANDOFF.md](HANDOFF.md).
+
+## `resume`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `resume.max_chars` | 6000 | character budget of the `rmem resume` card (1,000 to 100,000); `--max-chars N` overrides it per call |
+| `resume.recent_events` | 8 | own recent events the card lists (0 to 50); `-n N` overrides it per call |
+
+The card lists its sections from most to least urgent and is cut at the budget,
+so a smaller budget drops the recent events first. With the optional Claude Code
+hooks, the card is added to the model's context at every session start, so keep
+the budget modest.
 
 ## `staleness`
 
@@ -98,8 +121,8 @@ taken over with `rmem claim SLUG --takeover --reason TEXT`. Claims made before
 | `storage.hub_warn_mb` | 200 | hub size, in megabytes, that triggers a warning (greater than 0) |
 | `storage.file_warn_mb` | 5 | single-file size, in megabytes, that triggers a warning (greater than 0) |
 
-The `requests`, `staleness`, `git` and `storage` groups are reserved for the
-features that read them; until such a feature is installed they only validate.
+The `staleness`, `git` and `storage` groups are reserved for the features that
+read them; until such a feature is installed they only validate.
 
 ## Adding settings for a feature or plugin
 
