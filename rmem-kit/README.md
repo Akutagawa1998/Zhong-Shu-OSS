@@ -67,7 +67,8 @@ Use one unique session value for the entire conversation. Reuse it in every tool
 call; shell exports may not persist between agent tool invocations. `--agent`
 describes the tool and is checked alongside the session when validating ownership;
 neither is an authentication credential. `--agent` and `--session` may come
-before or after the command name, including after `highlight create`.
+before or after the command name, including after `highlight create`. The one
+exception is `recent`, where `--session` after the command filters events.
 
 ```bash
 python3 .research-memory/bin/rmem status
@@ -101,6 +102,51 @@ intended history; do not assume an existing claim file is a valid grant. Follow
 Full logs stay in `runs/`; the CLI digests them incrementally after a foreground
 command exits. A successful exit records execution success, not research validity.
 Use `recent --thread baseline --grep 'E042' -n 5` for relevant events.
+
+### Bounded queries
+
+Every query has an output budget, and each line shows its time, `#sequence` and
+`s=session`. If you find yourself parsing `ledger.jsonl` with your own script,
+the CLI is missing something: report it rather than loading the ledger. Below,
+`rmem` stands for `python3 .research-memory/bin/rmem`.
+
+```bash
+rmem recent --since 6h                        # also '2026-10-14 09:00' (display zone) or ISO with offset
+rmem recent --after-seq 3400 -n 50            # events after #3400, oldest first; ends with the next page
+rmem recent --kind exp,finding --other-sessions
+rmem recent --session codex-analysis-unique123 --until 3d
+rmem show E042 --field note                   # one field, completely, in pages
+rmem show E042 --field research --page 2 --format text
+rmem show EVENT_UUID --body                   # the --note-file text of that event
+rmem catalog --query seed --query relearn --regex 'E04[0-9]'
+rmem export --from-seq 3000 --to-seq 3200 --out /tmp/ledger-slice.jsonl
+```
+
+- `recent` lists the newest 20 matching events (`-n` up to 200; a larger value is
+  reduced with a notice). `claim`/`release` events are hidden unless you pass
+  `--include-locks` or ask for them with `--kind`; a closing note counts them.
+  `status` hides them the same way (`status --include-locks` shows them).
+- `--since`/`--until` compare ingestion time. `--after-seq N` pages forward from a
+  sequence you have seen; without it, a note says how many older matches were
+  left out and which `--after-seq` reads them from the start. Legacy rows without
+  a stored sequence show their ledger position, which `--after-seq` also uses.
+- After `recent`, `--session S` is a filter (only that session's events).
+  `--other-sessions` hides your own session, so give your identity before the
+  command or in `RMEM_SESSION`: `rmem --session ME recent --other-sessions`.
+- `show ID --field NAME` pages one field of the latest event for an ID (or of an
+  exact event UUID): `note`, `body`, `cmd`, `research`, `sources`, `metrics`, a
+  dotted path such as `research.recipe`, or `event` for the whole event. Pages are
+  4,000 characters by default (`--page-size` 200 to 8,000); the JSON view gives
+  `offset`, `length` and the `next` command, and the pages concatenate to the
+  exact text. `--format text` prints the page as plain text instead.
+- `catalog` takes repeated `--query` texts and one `--regex`; they are
+  alternatives (OR) that share one `-n` and one output budget, and each row
+  names what matched it in `matched_by`.
+- `export` writes the selected events (`--from-seq`, `--to-seq`, `--since`,
+  `--until`, `--kind`, `--thread`) as one JSON object per line to a new file that
+  you page with your own tools. It refuses to overwrite without `--force` and
+  refuses paths inside the hub except under `runs/`. Legacy rows carry their
+  ledger position as `derived_sequence`.
 
 Start with the project's short entry, registered active context and hub status.
 Then follow metadata index → relevant thread → `catalog` / `show` → exact cited
@@ -139,7 +185,8 @@ cards, and optional `check --records --require-records-since TIMESTAMP` enforcem
 No existing project history is assumed to be complete or automatically migrated.
 
 Runs record the full starting Git commit and whether the worktree was dirty.
-This is not a snapshot of uncommitted code: commit or freeze the actual code and
+A hub inside that repository is left out of the dirty check, so memory writes do
+not mark the code dirty. This is not a snapshot of uncommitted code: commit or freeze the actual code and
 configuration before a reproducibility-sensitive run, and cite those files with
 `log --source`. A Git status hash alone does not identify dirty file contents.
 
@@ -170,6 +217,17 @@ For example, with your normal session identity and held claim:
 ```bash
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 log --status running --job-id 123 --scheduler slurm --host cluster --id E043 --thread baseline --artifact cluster:/path/run.log --note 'Submitted; not evaluated'
 ```
+
+To keep the exact command, record it when you submit it; `capture` runs nothing:
+
+```bash
+python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 capture --id E043 --thread baseline --host cluster --job-id 123 --scheduler slurm --workdir /scratch/e043 --code-ref cluster:/scratch/code@8566a1d -- sbatch --array=0-3 train.sh
+```
+
+`log` and `capture` also take `--cmd`/`--cmd-file`, `--workdir`, `--code-ref`,
+repeatable `--set KEY=VALUE` and `--no-provenance`; long text goes to
+`--note-file` while `--note` stays a one-line summary. See
+[RECORDS.md](RECORDS.md#provenance-fields).
 
 Later append the observed terminal result and readout. A missing completion event
 means unknown, not failed or successful. Never relaunch because context was compacted.
