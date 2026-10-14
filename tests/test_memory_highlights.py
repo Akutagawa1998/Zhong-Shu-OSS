@@ -505,6 +505,9 @@ class MemoryHighlightsTests(unittest.TestCase):
         for identity in (first, second):
             self.run_cli("highlight", "verify", identity, succeeds=False)
         self.assertIn(f"base highlight {first}", self.run_cli("highlight", "verify", second, succeeds=False).stderr)
+        check = self.run_cli("check", succeeds=False).stdout
+        self.assertIn(f"highlight {first} does not verify", check)
+        self.assertIn(f"highlight {second} does not verify", check)
 
     def test_freeze_ledger_keeps_the_v1_copy_and_old_highlights_still_work(self):
         self.claim()
@@ -558,6 +561,17 @@ class MemoryHighlightsTests(unittest.TestCase):
         warnings = self.view("highlight", "verify", identity)["warnings"]
         self.assertIn(f"highlights/{identity}/files/analysis/runs/summary.md", warnings[0])
         self.assertIn("/runs/", warnings[0])
+        self.assertIn("ignored by Git", self.run_cli("check").stdout)
+
+    def test_check_verifies_highlights_and_fails_on_tampering(self):
+        self.claim()
+        identity = self.capture()["id"]
+        self.assertNotIn("does not verify", self.run_cli("check").stdout)
+        frozen = self.snapshot(identity) / "files/notes/result.md"
+        frozen.chmod(0o600)
+        frozen.write_text("tampered\n")
+        result = self.run_cli("check", succeeds=False)
+        self.assertIn(f"highlight {identity} does not verify: frozen file hash/size mismatch", result.stdout)
 
 
 if __name__ == "__main__":
