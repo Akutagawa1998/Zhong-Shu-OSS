@@ -17,6 +17,7 @@ import re
 import shlex
 import stat
 import sys
+from types import SimpleNamespace
 import uuid
 
 import research_records as records
@@ -158,23 +159,51 @@ class Selection:
         return not self.grep or bool(self.grep.search(json.dumps(event, ensure_ascii=False)))
 
 
-def select_recent(events, rule, n, forward=False):
-    """The newest n matches, or with forward=True the first n (a page after --after-seq).
-    Returns (kept [(position, event, locks before it)], matched, hidden lock events within the window,
-    first match). The window reaches the end of the selection unless more matches follow it."""
+class Start:
+    """Where a forward page begins, in ledger (file) order. --after-pos K starts after line position K.
+    --after-seq N starts after the first row whose stored sequence is N, or at the first row whose sequence
+    is above N when no row has N; from there every later row counts, even one whose stored sequence repeats
+    or goes backward (a merge, or `repair --conflict-markers`), so no row is ever skipped."""
+
+    def __init__(self, after_seq=None, after_pos=None):
+        self.after_seq, self.after_pos, self.started = after_seq, after_pos, after_seq is None and after_pos is None
+
+    def admits(self, position, ordinal):
+        if self.started:
+            return True
+        if self.after_pos is not None:
+            self.started = ordinal > self.after_pos
+            return self.started
+        if position == self.after_seq:
+            self.started = True
+            return False
+        self.started = position > self.after_seq
+        return self.started
+
+
+def select_recent(events, rule, n, forward=False, start=None):
+    """The newest n matches, or with forward=True the first n (a page after --after-seq or --after-pos).
+    Returns a namespace: kept [(position, event, locks before it, ordinal)], matched, hidden lock events
+    within the window, first (position, ordinal) match, and monotonic (stored sequences only increase in
+    ledger order). The window reaches the end of the selection unless more matches follow it."""
+    start = start or Start()
     kept = [] if forward else deque(maxlen=n)
     matched = locks = 0
-    first = boundary = None
-    for position, event in positioned(events):
-        if not rule.matches(event, position):
+    first = boundary = previous = None
+    monotonic = True
+    for ordinal, (position, event) in enumerate(positioned(events), 1):
+        if previous is not None and position <= previous:
+            monotonic = False
+        previous = position
+        if not start.admits(position, ordinal) or not rule.matches(event, position):
             continue
         if rule.hide_locks and event.get("kind") in LOCK_KINDS:
             locks += 1
             continue
         matched += 1
-        first = position if first is None else first
+        first = (position, ordinal) if first is None else first
         if not forward or len(kept) < n:
-            kept.append((position, event, locks))
+            kept.append((position, event, locks, ordinal))
         elif boundary is None:
             boundary = locks
     kept = list(kept)
@@ -182,14 +211,20 @@ def select_recent(events, rule, n, forward=False):
         hidden = locks if boundary is None else boundary
     else:
         hidden = locks - kept[0][2] if kept and matched > len(kept) else locks
-    return kept, matched, hidden, first
+    return SimpleNamespace(kept=kept, matched=matched, hidden=hidden, first=first, monotonic=monotonic)
+
+
+def cursor(selection, position, ordinal):
+    """The option that starts a page after one row: --after-seq while stored sequences only increase,
+    else --after-pos (a ledger line position), which cannot skip rows."""
+    return f"--after-seq {position}" if selection.monotonic else f"--after-pos {ordinal}"
 
 
 def recent_lines(selection, fmt, budget, forward=False, after=None, notice=""):
     """Event lines that fit the budget (dropping the far end of the window first) plus bracketed notes."""
-    kept, matched, hidden, first = selection
+    kept, matched, hidden, first = selection.kept, selection.matched, selection.hidden, selection.first
     lines = [fmt(event if type(event.get("sequence")) is int else {**event, "sequence": position})
-             for position, event, _ in kept]
+             for position, event, _, _ in kept]
     fitted, used = [], 0
     for line in (lines if forward else reversed(lines)):
         if fitted and used + len(line) + 1 > budget:
@@ -199,15 +234,24 @@ def recent_lines(selection, fmt, budget, forward=False, after=None, notice=""):
     if not forward:
         fitted.reverse()
     shown, notes = len(fitted), [f"[{notice}]"] if notice else []
+    paged = False
     if forward:
         if shown < matched:
-            notes.append(f"[{matched - shown} more matching events; next page: --after-seq {kept[shown - 1][0]}]")
+            position, _, _, ordinal = kept[shown - 1]
+            notes.append(f"[{matched - shown} more matching events; next page: {cursor(selection, position, ordinal)}]")
+            paged = True
         elif not matched:
-            notes.append(f"[no matching events after #{after}]")
+            notes.append(f"[no matching events after {after}]")
     elif shown < matched:
         budget_note = " (the output budget held no more)" if shown < len(lines) else ""
         notes.append(f"[showing the newest {shown} of {matched} matching events{budget_note}; "
-                     f"read them from the start with --after-seq {first - 1} and the same filters]")
+                     f"read them from the start with {cursor(selection, first[0] - 1, first[1] - 1)} and the same filters]")
+        paged = True
+    elif not matched:
+        notes.append("[no matching events]")
+    if paged and not selection.monotonic:
+        notes.append("[stored sequence numbers repeat or go backward in this ledger (a merge or a repair), so pages "
+                     "follow ledger order with --after-pos, a line position]")
     if hidden:
         notes.append(f"[{hidden} claim/release events hidden; add --include-locks to show them]")
     return fitted + notes
@@ -297,8 +341,8 @@ def cmd_export(a, core):
 
 def register(commands, core):
     p = commands.add_parser("export", help="write selected ledger events as JSONL to a file you page with your own tools")
-    p.add_argument("--from-seq", type=sequence, help="first sequence number to include")
-    p.add_argument("--to-seq", type=sequence, help="last sequence number to include")
+    p.add_argument("--from-seq", type=sequence, help="first stored sequence number to include (a filter on the number, not ledger order)")
+    p.add_argument("--to-seq", type=sequence, help="last stored sequence number to include")
     p.add_argument("--since", help="ingested at or after: local time, ISO 8601 with offset, or an age such as 6h or 3d")
     p.add_argument("--until", help="ingested at or before (same formats as --since)")
     p.add_argument("--kind", type=kind_list, help="one kind or a comma-separated list")

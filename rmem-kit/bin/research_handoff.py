@@ -51,6 +51,7 @@ CARD_TRAILER = ("\n[resume card cut at its character budget; raise --max-chars, 
                 "`rmem pending list` and `rmem status --thread SLUG`]\n")
 SESSION_START_MATCHERS = ("startup", "resume", "compact")
 PRE_COMPACT_MATCHERS = ("auto", "manual")
+SETTINGS_NAME = "settings.local.json"   # per user and device; Claude Code keeps it out of Git
 
 if "resume" not in rmem_config.DEFAULTS:
     rmem_config.add_group("resume", {"max_chars": 6000, "recent_events": 8},
@@ -717,6 +718,25 @@ def adopt_hook_identity(payload) -> None:
         os.environ.setdefault("CLAUDECODE", "1")
 
 
+def conversation_identity(core, a, events, who):
+    """(who, note). Hooks always derive the session from the conversation ID; when that derived session has
+    no events but the conversation wrote under an explicit --session (found by its recorded harness ID),
+    use that session, so the resume card and automatic checkpoints follow the conversation's real identity."""
+    session = who.get("session")
+    if not session or not identity.session_is_derived(a) or any(e.get("session") == session for e in events):
+        return who, ""
+    bound = identity.bound_sessions(events, identity.harness()[1])
+    if not bound:
+        return who, ""
+    chosen, agent = bound[0]
+    note = (f"this conversation writes as session {chosen} (found by its conversation ID; the derived session "
+            f"{session} has no events), so this card and automatic checkpoints use it")
+    if len(bound) > 1:
+        note += "; it also wrote as " + ", ".join(core.clipped(s, 128) for s, _ in bound[1:4])
+    agent = agent if isinstance(agent, str) and identity.SAFE_NAME.fullmatch(agent) else who["agent"]
+    return {**who, "session": chosen, "agent": agent}, note
+
+
 def cmd_checkpoint(a, core):
     if not a.auto:
         return write_checkpoint(a, core, {})
@@ -743,6 +763,8 @@ def write_checkpoint(a, core, payload):
         raise core.RmemError("give --note \"next step: …\" (hooks use --auto)")
     with core.hub_lock(hub):
         events = list(core.events_locked(hub))
+        if a.auto:
+            who = conversation_identity(core, a, events, who)[0]
         core.consistency_preflight(hub, events=events, who=who)
         if a.auto and not any(e.get("session") == who["session"] for e in events):
             print(f"rmem: automatic checkpoint skipped: session {who['session']} has not written to this hub", file=sys.stderr)
@@ -862,11 +884,13 @@ def resume_card(a, core, payload):
     limit = a.max_chars or config["resume"]["max_chars"]
     recent_n = config["resume"]["recent_events"] if a.n is None else a.n
     out = core.Output(limit - len(CARD_TRAILER) + 40)
-    now, session = utc_now(), who.get("session")
+    now = utc_now()
     with core.hub_lock(hub, shared=True, readonly_ok=True):
         events = list(core.events_locked(hub))
         if a.thread:
             require_thread(core, hub, a.thread, events)
+        who, bound_note = conversation_identity(core, a, events, who)
+        session = who.get("session")
         scope = caller_scope(core, hub, events, config, who, [a.thread] if a.thread else (), with_lineage=True)
         out.add(f"# rmem resume: {'session ' + session if session else 'no session'} ({who.get('agent', '?')}), "
                 f"{core.display_time(now.isoformat(), config)}")
@@ -875,6 +899,8 @@ def resume_card(a, core, payload):
                 "step needs." + (f" Printed by a Claude Code session-start hook ({core.clipped(source, 40)})." if source else ""))
         # WHY: the card is cut at its budget, so sections run from most to least urgent after a context loss.
         resume_identity(core, out, events, config, who, scope, now)
+        if bound_note:
+            out.add("- " + bound_note)
         resume_requests(core, out, events, scope, now)
         resume_pending(core, out, events, scope, now)
         resume_checkpoints(core, out, events, config, scope)
@@ -1071,9 +1097,10 @@ def cmd_hooks_install(a, core):
     if not project.is_dir():
         raise core.RmemError(f"project is not a directory: {project}")
     if project == hub:
-        raise core.RmemError("hooks belong in the project's .claude/settings.json, not in the hub; run this from the "
+        raise core.RmemError("hooks belong in the project's .claude/settings.local.json, not in the hub; run this from the "
                              "project directory or pass --project DIR")
-    path = core.safe_path(project, ".claude", "settings.json")
+    # WHY: the command holds this device's absolute hub path, so it goes in the per-device file, not the shared one.
+    path = core.safe_path(project, ".claude", SETTINGS_NAME)
     settings, original = read_settings(core, path)
     wanted = ([("SessionStart", m, hub_command(hub, "resume --hook")) for m in SESSION_START_MATCHERS]
               + [("PreCompact", m, hub_command(hub, "checkpoint --auto")) for m in PRE_COMPACT_MATCHERS])
@@ -1097,7 +1124,7 @@ def cmd_hooks_install(a, core):
     backup = None
     if original is not None:
         stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
-        backup = next(candidate for candidate in (path.with_name(f"settings.json.rmem-backup-{stamp}" + (f"-{n}" if n else ""))
+        backup = next(candidate for candidate in (path.with_name(f"{SETTINGS_NAME}.rmem-backup-{stamp}" + (f"-{n}" if n else ""))
                                                   for n in range(1000)) if not candidate.exists())
         shutil.copy2(path, backup)
     else:
@@ -1191,7 +1218,7 @@ def register(commands, core):
     p = commands.add_parser("hooks", help="print or install optional harness hooks that run resume and checkpoint")
     actions = p.add_subparsers(dest="hooks_command", required=True)
     p.rmem_choices = actions.choices
-    s = actions.add_parser("install", help="dry run unless --write; --claude merges into .claude/settings.json, --codex prints a snippet")
+    s = actions.add_parser("install", help="dry run unless --write; --claude merges into .claude/settings.local.json, --codex prints a snippet")
     which = s.add_mutually_exclusive_group(required=True)
     which.add_argument("--claude", action="store_true")
     which.add_argument("--codex", action="store_true")

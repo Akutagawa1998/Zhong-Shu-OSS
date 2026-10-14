@@ -1056,11 +1056,15 @@ def cmd_claim(a):
     if a.force and a.wait:
         raise RmemError("--wait does not combine with --force; an inspected recovery does not wait")
     config = load_config(hub)
+    warn_shared_identity(a)
     started = time.monotonic()
     while True:
         with hub_lock(hub):
             outcome = claim_locked(hub, who, a, key, config)
         if isinstance(outcome, str):
+            if outcome.startswith("already held") and identity.session_is_derived(a):
+                outcome += ("\nThe session was derived from this conversation's ID; parallel subagents of this "
+                            "conversation derive the same one, so each of them needs its own --session ID.")
             print(outcome)
             return 0
         meta, lease = outcome
@@ -1072,6 +1076,11 @@ def cmd_claim(a):
         wait_for_lease_change(hub, key, meta, lease, remaining)
 
 
+def warn_shared_identity(a) -> None:
+    for warning in identity.shared_identity_warnings(a):
+        print("rmem: warning: " + warning, file=sys.stderr)
+
+
 def cmd_release(a):
     hub, who = find_hub(), actor(a, required=True)
     key, slug, resource = lease_target(a)
@@ -1079,6 +1088,7 @@ def cmd_release(a):
     force_reason(a)
     if a.note is not None:
         one_line(a.note, "note")
+    warn_shared_identity(a)
     with hub_lock(hub):
         events = list(events_locked(hub))
         issues, states = consistency_preflight(hub, recovery=a.force, events=events, who=who)
@@ -1229,25 +1239,27 @@ def cmd_recent(a):
     until = parse_user_time(a.until, config) if a.until else None
     if since and until and since > until:
         raise RmemError("--since must not be after --until")
+    if a.after_seq is not None and a.after_pos is not None:
+        raise RmemError("give either --after-seq or --after-pos, not both")
     mine = None
     if a.other_sessions:
-        if a.session_filter:
-            raise RmemError("--session after `recent` selects one session's events and --other-sessions hides your "
-                            "own; use one. Give your identity before the command: rmem --session S recent --other-sessions")
+        if a.from_session:
+            raise RmemError("--from-session selects one session's events and --other-sessions hides your own; use one")
         mine = reader_identity(a).get("session")
         if not mine:
-            raise RmemError("--other-sessions needs your session: set RMEM_SESSION or put --session before the "
-                            "command (rmem --session S recent --other-sessions)")
-    rule = queries.Selection(kinds=a.kind, thread=a.thread, session=a.session_filter, exclude_session=mine,
-                             grep=a.grep, since=since, until=until,
-                             first=None if a.after_seq is None else a.after_seq + 1, include_locks=a.include_locks)
-    forward = a.after_seq is not None
+            raise RmemError("--other-sessions needs your session: pass --session ID, set RMEM_SESSION, or run inside "
+                            "Claude Code or Codex")
+    rule = queries.Selection(kinds=a.kind, thread=a.thread, session=a.from_session, exclude_session=mine,
+                             grep=a.grep, since=since, until=until, include_locks=a.include_locks)
+    forward = a.after_seq is not None or a.after_pos is not None
+    after = f"#{a.after_seq}" if a.after_seq is not None else f"line position {a.after_pos}"
     with hub_lock(hub, shared=True, readonly_ok=True):
-        selection = queries.select_recent(events_locked(hub), rule, n, forward)
+        selection = queries.select_recent(events_locked(hub), rule, n, forward,
+                                          queries.Start(a.after_seq, a.after_pos))
     cap = config["caps"]["output_max_chars"]
     # WHY: fit whole lines and keep the notes; the far end of the window is dropped first.
     lines = queries.recent_lines(selection, lambda event: fmt_event(event, config), max(cap - 800, cap // 2),
-                                 forward, a.after_seq, notice)
+                                 forward, after, notice)
     out = Output(cap)
     for line in lines:
         out.add(line)
@@ -1952,6 +1964,7 @@ def cmd_link(a):
                  f"After a compaction, a resume or a fork, run `{executable} resume` before anything else.\n"
                  "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
                  "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
+                 "A subagent or parallel worker inside one conversation shares its ID, so it passes its own `--session ID`.\n"
                  f"After a fork, run `{executable} session start --parent OLD-SESSION`; `{executable} whoami` shows the identity in use.\n"
                  "Use the project's metadata index to select the relevant short thread first.\n"
                  f"Then use `{executable} catalog --query TOPIC` and `show EXACT_ID` before opening exact cited evidence.\n"
@@ -2206,8 +2219,11 @@ def cmd_doctor(a):
         out.add(f"- agent label: {who['agent']}; session: {who.get('session', 'not set (thread writes need --session or RMEM_SESSION)')}")
     except RmemError as exc:
         out.add(f"- identity problem: {exc}")
-    for name in ("RMEM_SESSION", "RMEM_AGENT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDECODE"):
+    for name in ("RMEM_SESSION", "RMEM_AGENT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDECODE",
+                 "CLAUDE_CODE_CHILD_SESSION"):
         out.add(f"- {name}: {'present' if env.get(name) else 'absent'}")
+    for warning in identity.shared_identity_warnings(a):
+        out.add("- warning: " + warning)
     harness = harness_of(env)
     out.add(f"- detected harness: {harness}")
     out.add("\n## Git")
@@ -2306,9 +2322,11 @@ def build_parser():
     p.add_argument("--grep", type=regex, help="regular expression matched against the whole event JSON")
     p.add_argument("--since", help="ingested at or after: local time (2026-10-14 09:00), ISO 8601 with offset, or an age such as 6h or 3d")
     p.add_argument("--until", help="ingested at or before (same formats as --since)")
-    p.add_argument("--after-seq", type=queries.sequence, help="events after this sequence number, oldest first, to page forward")
-    p.add_argument("--session", dest="session_filter", metavar="SESSION",
-                   help="only this session's events (here a filter: give your own identity before the command)")
+    p.add_argument("--after-seq", type=queries.sequence,
+                   help="events after the event with this sequence number, in ledger order, oldest first, to page forward")
+    p.add_argument("--after-pos", type=queries.sequence, metavar="POSITION",
+                   help="events after this ledger line position; next-page notes give it when stored sequences repeat")
+    p.add_argument("--from-session", metavar="SESSION", help="only this session's events")
     p.add_argument("--other-sessions", action="store_true", help="hide your own session's events")
     p.add_argument("--include-locks", action="store_true", help="also show claim/release events")
     p.set_defaults(fn=cmd_recent)

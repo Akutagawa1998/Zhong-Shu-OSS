@@ -29,7 +29,9 @@ document was read last. A memory import cannot authorize work or enable a mode.
    persist between Claude Code or Codex tool calls, so either pass the same
    `--session ID` on every call or omit it there and let rmem derive the session
    from the conversation (`claude-…` or `codex-…`). Do not share a session ID with
-   another conversation or agent. A forked conversation is a new session: run
+   another conversation or agent: a subagent or parallel worker inside one
+   conversation shares the conversation ID, so it passes its own `--session`.
+   A forked conversation is a new session: run
    `rmem session start --parent OLD-SESSION` (add `--role`/`--model` when known)
    and `rmem session update --model …` after a model switch. `rmem whoami` shows
    the identity in use. See [HANDOFF.md](HANDOFF.md).

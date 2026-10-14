@@ -4,8 +4,8 @@ events, fork detection and the read-only `whoami`.
 Claude Code and Codex run every tool call in a fresh shell, so an exported
 RMEM_SESSION does not persist. Without --session or RMEM_SESSION, rmem derives the
 session from the conversation that runs it: CLAUDE_CODE_SESSION_ID becomes
-claude-<first 8 hex>, CODEX_THREAD_ID becomes codex-<first 8 hex>. Every appended
-event records the full harness ID as harness_session (and CLAUDE_EFFORT as effort).
+claude-<full ID>, CODEX_THREAD_ID becomes codex-<full ID>. Every appended event
+records the full harness ID as harness_session (and CLAUDE_EFFORT as effort).
 A session first recorded under one conversation refuses writes from another one:
 that is a forked or copied conversation, which needs its own session.
 
@@ -57,15 +57,41 @@ def harness(environ=None):
     return None, None
 
 
-def short_id(value):
-    digits = re.sub(r"[^0-9a-f]", "", value.lower())
-    return digits[:8] if len(digits) >= 8 else hashlib.sha256(value.encode()).hexdigest()[:8]
-
-
 def derived_session(environ=None):
-    """claude-<first 8 hex> or codex-<first 8 hex> of the harness conversation ID; None outside a harness."""
+    """claude-<full ID> or codex-<full ID> of the harness conversation; None outside a harness.
+    WHY the full ID: Codex thread IDs are UUIDv7, whose leading digits are a timestamp, so a prefix
+    would give conversations started within about a minute the same session. The full form is also
+    the name earlier hubs used by convention, so a continuing conversation keeps its history."""
     name, value = harness(environ)
-    return f"{name}-{short_id(value)}" if name else None
+    if not name:
+        return None
+    session = f"{name}-{value}"
+    return session if SAFE_SESSION.fullmatch(session) else f"{name}-{hashlib.sha256(value.encode()).hexdigest()[:32]}"
+
+
+def session_is_derived(a, environ=None) -> bool:
+    """Whether this process's session comes from the harness rather than --session or RMEM_SESSION."""
+    source = identity_sources(a, environ)[1]
+    return bool(source) and source.startswith("derived")
+
+
+def shared_identity_warnings(a, environ=None) -> list:
+    """Reasons the derived session may be shared with another agent; [] for an explicit session.
+    Printed by whoami, status, claim and release; never a refusal (variables alone cannot tell
+    Codex inside Claude Code from Claude Code inside a Codex shell)."""
+    environ = os.environ if environ is None else environ
+    if not session_is_derived(a, environ):
+        return []
+    session, warnings = derived_session(environ), []
+    if environ.get("CLAUDE_CODE_CHILD_SESSION") and harness(environ)[0] == "claude":
+        warnings.append(f"this process looks like a Claude Code subagent (CLAUDE_CODE_CHILD_SESSION is set): it shares "
+                        f"the conversation ID with its parent and sibling subagents, so the derived session {session} "
+                        "is theirs too and its leases do not separate you; pass your own --session ID on every call")
+    if all(recordable(environ.get(variable), SAFE_HARNESS_ID) for _name, variable in HARNESS_VARIABLES):
+        warnings.append(f"both CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID are set, so rmem uses the Codex ID ({session}); "
+                        "that is right for Codex started from Claude Code. A Claude Code conversation started from a "
+                        "shell that inherited CODEX_THREAD_ID must pass its own --session ID")
+    return warnings
 
 
 def agent_label(environ=None):
@@ -141,18 +167,41 @@ def binding(events, session):
     return bound
 
 
-def fork_problem(session, current, bound):
+def fork_problem(session, current, bound, environ=None):
     """'' unless this session is bound to a different conversation than the current harness ID."""
     if not (session and current and bound) or bound["harness_session"] == current:
         return ""
+    # WHY: the full IDs, because UUIDv7 IDs of conversations started close together share their first digits.
+    if session == derived_session(environ):
+        remedy = "Pass an explicit new --session ID on every call (the ID derived for this conversation is taken)"
+    else:
+        remedy = ("Use a new session ID (omit --session inside Claude Code or Codex so rmem derives one for this "
+                  "conversation, or pass a new --session ID)")
     return (f"session '{session}' was recorded in another conversation ({bound['how']}, harness ID "
-            f"{short_id(bound['harness_session'])}…), but this process runs in {short_id(current)}…: this looks like "
-            "a forked or copied conversation. Use a new session ID (omit --session inside Claude Code or Codex "
-            f"so rmem derives one for this conversation), then run `rmem session start --parent {session}`")
+            f"{bound['harness_session']}), but this process runs in {current}: this looks like "
+            f"a forked or copied conversation. {remedy}, then run `rmem session start --parent {session}`")
 
 
 def current_fork(events, session, environ=None):
-    return fork_problem(session, harness(environ)[1], binding(events, session))
+    return fork_problem(session, harness(environ)[1], binding(events, session), environ)
+
+
+def bound_sessions(events, current):
+    """Sessions bound to the conversation `current` (its full harness ID), most recently active first,
+    as [(session, agent label of its latest event)]. Lets hooks, which always derive the session, find
+    the explicit session a conversation actually writes under."""
+    if not current:
+        return []
+    latest, bindings = {}, {}
+    for position, event in enumerate(events):
+        session = event.get("session")
+        if not isinstance(session, str) or not session:
+            continue
+        bindings[session] = next_binding(bindings.get(session), event)
+        latest[session] = (position, event.get("agent"))
+    found = [(position, session, agent) for session, (position, agent) in latest.items()
+             if bindings.get(session) and bindings[session]["harness_session"] == current]
+    return [(session, agent) for _position, session, agent in sorted(found, reverse=True)]
 
 
 def session_profile(events, session):
@@ -216,8 +265,11 @@ def start(a, core):
         if not SAFE_SESSION.fullmatch(a.parent):
             raise core.RmemError("--parent must be a session ID: 1–128 letters/digits/._:@+- starting with a letter or digit")
         if a.parent == who["session"]:
-            raise core.RmemError("--parent names the earlier session, not this one; a forked conversation needs a new "
-                                 "session ID (omit --session inside Claude Code or Codex to derive one)")
+            hint = ("pass an explicit new --session ID: the ID derived for this conversation is the parent itself"
+                    if session_is_derived(a) else "omit --session inside Claude Code or Codex to derive one, "
+                    "or pass a new --session ID")
+            raise core.RmemError(f"--parent names the earlier session, not this one; a forked conversation needs a "
+                                 f"new session ID ({hint})")
         fields["parent_session"] = a.parent
     if a.transcript is not None:
         fields["transcript"] = core.one_line(a.transcript, "transcript", 4096)
@@ -267,6 +319,8 @@ def whoami(a, core):
             "session: none (pass --session ID on every call, or run inside Claude Code or Codex so rmem derives one)")
     out.add(f"harness: {name}, conversation ID {value}" if name else
             "harness: none detected (no CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID; fork checks do not apply)")
+    for warning in shared_identity_warnings(a):
+        out.add("warning: " + warning)
     try:
         hub = core.find_hub()
     except core.RmemError as exc:
@@ -339,6 +393,9 @@ def status_sections(ctx):
     problem = current_fork(ctx.events, ctx.who.get("session"))
     if problem:
         lines += ["## Identity warning: writes from this process are refused", "- " + problem]
+    shared = shared_identity_warnings(getattr(ctx, "args", None))
+    if shared:
+        lines += ["## Identity warning: this session may be shared"] + ["- " + text for text in shared]
     resources = [key for key, _meta, _problem in ctx.core.lease_entries(ctx.hub) if key.startswith("@")]
     if resources:
         lines.append("## Resource leases (outside the hub)")

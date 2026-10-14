@@ -103,20 +103,54 @@ class QueryTests(unittest.TestCase):
         self.call("log", "--note", "from a")
         self.call("log", "--note", "from b", env={**self.env, "RMEM_SESSION": "session-b"})
         self.call("log", "--note", "from c", env={**self.env, "RMEM_SESSION": "session-c"})
-        only_b = self.lines("--session", "session-b")
+        only_b = self.lines("--from-session", "session-b")
         self.assertEqual(len(only_b), 1)
         self.assertIn("s=session-b", only_b[0])
         others = self.lines("--other-sessions")
         self.assertEqual(len(others), 2)
         self.assertFalse(any("s=session-a" in line for line in others))
-        before = self.call("--session", "session-b", "recent", "--other-sessions").stdout
-        self.assertNotIn("s=session-b", before)
-        self.assertIn("s=session-a", before)
-        conflict = self.call("recent", "--session", "session-b", "--other-sessions", ok=False).stderr
-        self.assertIn("identity before the command", conflict)
+        for args in (("--session", "session-b", "recent", "--other-sessions"),
+                     ("recent", "--other-sessions", "--session", "session-b")):
+            hidden = self.call(*args).stdout
+            self.assertNotIn("s=session-b", hidden)
+            self.assertIn("s=session-a", hidden)
+        conflict = self.call("recent", "--from-session", "session-b", "--other-sessions", ok=False).stderr
+        self.assertIn("use one", conflict)
         no_session = {k: v for k, v in self.env.items() if k != "RMEM_SESSION"}
         self.assertIn("--other-sessions needs your session",
                       self.call("recent", "--other-sessions", env=no_session, ok=False).stderr)
+
+    def test_session_after_recent_is_identity_not_a_filter(self):
+        self.call("log", "--note", "from a")
+        self.call("log", "--note", "from b", env={**self.env, "RMEM_SESSION": "session-b"})
+        # The per-call convention appends --session to every command; recent must still show everyone.
+        lines = self.lines("-n", "5", "--session", "never-wrote-1")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any("s=session-b" in line for line in lines))
+        self.assertEqual(self.lines("--from-session", "never-wrote-1"), ["[no matching events]"])
+        self.assertEqual(self.lines("--grep", "nothing-like-this"), ["[no matching events]"])
+
+    def test_paging_follows_ledger_order_when_sequences_repeat(self):
+        for number in range(1, 3):
+            self.call("log", "--note", f"base {number}")
+        base = self.events()
+        for number in range(3, 6):
+            self.call("log", "--note", f"side A {number}")
+        # Side B appended #3 and #4 on another branch; a merge (or repair --conflict-markers) keeps both.
+        stamp = base[-1]["ts"]
+        self.append(*({**base[-1], "event_id": f"{number:032x}", "sequence": number, "ts": stamp,
+                       "note": f"side B {number}"} for number in (3, 4)))
+        first = self.lines("--after-seq", "2", "-n", "3")
+        self.assertEqual([("side A" in line) for line in first[:3]], [True, True, True])
+        self.assertEqual(first[3], "[2 more matching events; next page: --after-pos 5]")
+        self.assertIn("pages follow ledger order with --after-pos", first[4])
+        rest = self.lines("--after-pos", "5")
+        self.assertEqual([("side B" in line) for line in rest], [True, True])
+        self.assertEqual(self.lines("--after-seq", "5"), rest)
+        newest = self.lines("-n", "2")
+        self.assertIn("read them from the start with --after-pos 0", newest[2])
+        self.assertEqual(self.lines("--after-pos", "7"), ["[no matching events after line position 7]"])
+        self.call("recent", "--after-seq", "1", "--after-pos", "1", ok=False)
 
     def test_lock_events_are_hidden_by_default_in_recent_and_status(self):
         self.call("claim", "alpha")

@@ -131,8 +131,8 @@ tracks in the order foundation → B → A → C → D and resolves conflicts.
 ## Feature contracts the tracks rely on
 
 - Identity (A): if neither `--session` nor `RMEM_SESSION` is set, derive it:
-  Claude Code `CLAUDE_CODE_SESSION_ID` → `claude-<first 8 hex>`; Codex
-  `CODEX_THREAD_ID` → `codex-<first 8>`. Every appended event records
+  Claude Code `CLAUDE_CODE_SESSION_ID` → `claude-<full ID>`; Codex
+  `CODEX_THREAD_ID` → `codex-<full ID>` (UUIDv7 prefixes are timestamps). Every appended event records
   `harness_session` (full harness ID) when available. `rmem session start
   [--parent S] [--role R] [--model M] [--effort E]` writes `session_started`.
   A write whose session was started under a different `harness_session`

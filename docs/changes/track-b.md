@@ -11,7 +11,7 @@ Plan items P0-4 (bounded queries), P0-5 (the rest of write friction) and P1-9
 - `recent --after-seq N` lists the events after `#N`, oldest first, and ends with
   the command for the next page. Legacy rows without a stored sequence show their
   ledger position, which `--after-seq` also uses.
-- `recent --session S` (only that session's events), `--other-sessions` (hide your
+- `recent --from-session S` (only that session's events; first shipped as `recent --session S`), `--other-sessions` (hide your
   own session), `--include-locks`, and `--kind` with a comma-separated list.
 - `show ID --field NAME [--page N] [--page-size C] [--format text]` reads one
   field completely in pages: `note`, `body`, `cmd`, `research`, `sources`,
@@ -75,10 +75,11 @@ Plan items P0-4 (bounded queries), P0-5 (the rest of write friction) and P1-9
   design sketched, because the task asked for content addressing and reuse of
   identical text. The design's `show ID --body` exists as an alias of
   `--field body`.
-- `recent` defines its own `--session` (destination `session_filter`) as a filter,
-  so the identity option added after the command does not apply there; identity
-  before the command (`rmem --session S recent`) still works, and
-  `--other-sessions` reads it.
+- `recent` first defined its own `--session` as a filter. The review renamed it
+  `--from-session`, because agents append `--session ID` to every call and then
+  silently saw only their own events; `--session` after `recent` is identity again,
+  and `--other-sessions` reads it. Paging now follows ledger order (`--after-pos`
+  when stored sequences repeat after a merge).
 - Core edits outside the listed regions, all small: `memory_path` and `cmd_sync`
   include `notes/`; `cmd_run` passes the hub to `provenance`; `import_fingerprint`
   includes the new content fields (absent from older imports, so their

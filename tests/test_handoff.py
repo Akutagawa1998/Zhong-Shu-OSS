@@ -14,6 +14,7 @@ import unittest
 KIT = Path(__file__).resolve().parents[1] / "rmem-kit"
 CLI = KIT / "bin" / "rmem"
 CLAUDE_A = "034dbdbb-9890-4a67-8aef-ead70efd6013"
+SESSION_A = f"claude-{CLAUDE_A}"
 
 
 class HandoffTests(unittest.TestCase):
@@ -298,15 +299,15 @@ class HandoffTests(unittest.TestCase):
         claude = {**self.base, "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": CLAUDE_A}
         before = self.ledger()
         skipped = self.call("checkpoint", "--auto", env=claude)
-        self.assertIn("automatic checkpoint skipped: session claude-034dbdbb has not written to this hub", skipped.stderr)
+        self.assertIn(f"automatic checkpoint skipped: session {SESSION_A} has not written to this hub", skipped.stderr)
         self.assertEqual(self.ledger(), before)
         self.call("log", "--note", "the conversation uses the hub", env=claude)
         hook = json.dumps({"session_id": CLAUDE_A, "hook_event_name": "PreCompact", "trigger": "auto"})
         self.call("checkpoint", "--auto", env=self.base, stdin=hook)
         event = self.events()[-1]
         self.assertEqual((event["kind"], event["session"], event["harness_session"], event["auto"], event["hook_source"]),
-                         ("checkpoint", "claude-034dbdbb", CLAUDE_A, True, "auto"))
-        forked = {**claude, "CLAUDE_CODE_SESSION_ID": "0f1e2d3c-4b5a-4968-8776-655443322110", "RMEM_SESSION": "claude-034dbdbb"}
+                         ("checkpoint", SESSION_A, CLAUDE_A, True, "auto"))
+        forked = {**claude, "CLAUDE_CODE_SESSION_ID": "0f1e2d3c-4b5a-4968-8776-655443322110", "RMEM_SESSION": SESSION_A}
         before = self.ledger()
         refused = self.call("checkpoint", "--auto", env=forked)
         self.assertIn("automatic checkpoint skipped", refused.stderr)
@@ -392,18 +393,42 @@ class HandoffTests(unittest.TestCase):
         self.call("log", "--note", "this conversation", env={**unlabeled, "CLAUDE_CODE_SESSION_ID": CLAUDE_A})
         payload = json.dumps({"session_id": CLAUDE_A, "hook_event_name": "SessionStart", "source": "compact"})
         card = self.call("resume", "--hook", env=unlabeled, stdin=payload).stdout
-        self.assertIn("# rmem resume: session claude-034dbdbb (claude)", card)
+        self.assertIn(f"# rmem resume: session {SESSION_A} (claude)", card)
         self.assertIn("this conversation", card)
         self.assertIn("Printed by a Claude Code session-start hook (compact).", card)
         broken = self.call("resume", "--hook", env={**self.base, "RMEM_HUB": str(self.root / "missing")})
         self.assertIn("rmem resume could not run", broken.stdout)
         self.call("resume", env={**self.base, "RMEM_HUB": str(self.root / "missing")}, ok=False)
 
+    def test_hooks_follow_an_explicit_session_of_the_same_conversation(self):
+        conversation = "33333333-3333-4333-8333-333333333333"
+        claude = {**{k: v for k, v in self.base.items() if k != "RMEM_AGENT"}, "CLAUDECODE": "1",
+                  "CLAUDE_CODE_SESSION_ID": conversation}
+        explicit = ("--agent", "claude", "--session", "claude-writer-01")
+        self.call("claim", "writing", *explicit, env=claude)
+        self.call("pending", "add", "--id", "P-opts", "--note", "options A or B", *explicit, env=claude)
+        self.call("checkpoint", "--note", "next step: draft section 3", *explicit, env=claude)
+        hook = json.dumps({"session_id": conversation, "hook_event_name": "PreCompact", "trigger": "auto"})
+        self.call("checkpoint", "--auto", env=self.base, stdin=hook)
+        event = self.events()[-1]
+        self.assertEqual((event["kind"], event["session"], event["agent"], event["auto"]),
+                         ("checkpoint", "claude-writer-01", "claude", True))
+        payload = json.dumps({"session_id": conversation, "hook_event_name": "SessionStart", "source": "compact"})
+        card = self.call("resume", "--hook", env=self.base, stdin=payload).stdout
+        self.assertIn("# rmem resume: session claude-writer-01 (claude)", card)
+        self.assertIn("this conversation writes as session claude-writer-01", card)
+        self.assertIn("P-opts", card)
+        self.assertIn("next step: draft section 3", card)
+        self.assertIn("- writing: live", card)
+        self.assertNotIn("This session has no events yet", card)
+        # The conversation's own later writes under the explicit session still own the lease.
+        self.call("log", "--thread", "writing", "--note", "after compaction", *explicit, env=claude)
+
     # Hooks
 
     def test_hooks_install_dry_run_write_merge_and_backup(self):
         project = self.root / "project"
-        settings = project / ".claude/settings.json"
+        settings = project / ".claude/settings.local.json"
         project.mkdir()
         dry = self.call("hooks", "install", "--claude", "--project", project)
         self.assertFalse((project / ".claude").exists())
@@ -422,19 +447,19 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual([g["matcher"] for g in merged["hooks"]["SessionStart"]], ["startup", "startup", "resume", "compact"])
         self.assertEqual([g["matcher"] for g in merged["hooks"]["PreCompact"]], ["auto", "manual"])
         self.assertEqual(merged["hooks"]["SessionStart"][0]["hooks"][0]["command"], "echo hi")
-        backups = sorted(settings.parent.glob("settings.json.rmem-backup-*"))
+        backups = sorted(settings.parent.glob("settings.local.json.rmem-backup-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_bytes(), before)
         again = self.call("hooks", "install", "--claude", "--project", project, "--write")
         self.assertIn("already installed", again.stdout)
-        self.assertEqual(len(list(settings.parent.glob("settings.json.rmem-backup-*"))), 1)
+        self.assertEqual(len(list(settings.parent.glob("settings.local.json.rmem-backup-*"))), 1)
 
         command = merged["hooks"]["SessionStart"][3]["hooks"][0]["command"]
         payload = json.dumps({"session_id": CLAUDE_A, "hook_event_name": "SessionStart", "source": "compact"})
         ran = subprocess.run(command, shell=True, cwd=project, env=self.base, input=payload, capture_output=True,
                              text=True, timeout=30)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertIn("# rmem resume: session claude-034dbdbb", ran.stdout)
+        self.assertIn(f"# rmem resume: session {SESSION_A}", ran.stdout)
 
         settings.write_text("{not json")
         refused = self.call("hooks", "install", "--claude", "--project", project, "--write", ok=False)
@@ -442,7 +467,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(settings.read_text(), "{not json")
         settings.write_text(json.dumps({"hooks": {"PreCompact": {"matcher": "auto"}}}))
         self.assertIn("hooks.PreCompact", self.call("hooks", "install", "--claude", "--project", project, ok=False).stderr)
-        self.assertEqual(len(list(settings.parent.glob("settings.json.rmem-backup-*"))), 1)
+        self.assertEqual(len(list(settings.parent.glob("settings.local.json.rmem-backup-*"))), 1)
         self.call("hooks", "install", "--claude", "--project", self.hub, ok=False)
         codex = self.call("hooks", "install", "--codex").stdout
         self.assertIn("## Session continuity (rmem)", codex)

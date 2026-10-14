@@ -68,16 +68,18 @@ must initialize a project hub rather than accumulate live state in itself.
 
 Use one session value for the entire conversation. Shell exports do not persist
 between Claude Code or Codex tool calls, so pass `--session` on every call, or
-omit it inside Claude Code or Codex: rmem then derives `claude-<8 hex>` or
-`codex-<8 hex>` from the conversation ID and records the full ID on every event.
+omit it inside Claude Code or Codex: rmem then derives `claude-<conversation ID>`
+or `codex-<thread ID>` from the full conversation ID and records that ID on every
+event. A subagent or parallel worker inside one conversation shares the
+conversation ID, so it passes its own `--session`.
 `--agent` describes the tool and is checked alongside the session when validating
 ownership; neither is an authentication credential. `--agent` and `--session` may
-come before or after the command name, including after `highlight create`.
-The one exception is `recent`, where `--session` after the command filters events.
+come before or after the command name for every command, including after
+`highlight create` and `recent` (`recent --from-session S` filters by session).
 
 ```bash
 python3 .research-memory/bin/rmem status
-python3 .research-memory/bin/rmem session start --role analysis --model gpt-5   # optional: role, model, parent
+python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 session start --role analysis --model gpt-5   # optional: role, model, parent
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 claim baseline --ttl 4
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 run --id E042 --thread baseline -- python train.py
 python3 .research-memory/bin/rmem --agent codex --session codex-analysis-unique123 log --id E042 --thread baseline --status inconclusive --metric acc=0.83 --note 'Need matched seed comparison before retaining.'
@@ -162,7 +164,7 @@ the CLI is missing something: report it rather than loading the ledger. Below,
 rmem recent --since 6h                        # also '2026-10-14 09:00' (display zone) or ISO with offset
 rmem recent --after-seq 3400 -n 50            # events after #3400, oldest first; ends with the next page
 rmem recent --kind exp,finding --other-sessions
-rmem recent --session codex-analysis-unique123 --until 3d
+rmem recent --from-session codex-analysis-unique123 --until 3d
 rmem show E042 --field note                   # one field, completely, in pages
 rmem show E042 --field research --page 2 --format text
 rmem show EVENT_UUID --body                   # the --note-file text of that event
@@ -174,13 +176,17 @@ rmem export --from-seq 3000 --to-seq 3200 --out /tmp/ledger-slice.jsonl
   reduced with a notice). `claim`/`release` events are hidden unless you pass
   `--include-locks` or ask for them with `--kind`; a closing note counts them.
   `status` hides them the same way (`status --include-locks` shows them).
-- `--since`/`--until` compare ingestion time. `--after-seq N` pages forward from a
-  sequence you have seen; without it, a note says how many older matches were
-  left out and which `--after-seq` reads them from the start. Legacy rows without
-  a stored sequence show their ledger position, which `--after-seq` also uses.
-- After `recent`, `--session S` is a filter (only that session's events).
-  `--other-sessions` hides your own session, so give your identity before the
-  command or in `RMEM_SESSION`: `rmem --session ME recent --other-sessions`.
+- `--since`/`--until` compare ingestion time. `--after-seq N` pages forward in
+  ledger order from the event numbered N; without it, a note says how many older
+  matches were left out and which option reads them from the start. Legacy rows
+  without a stored sequence show their ledger position, which `--after-seq` also
+  uses. When stored sequence numbers repeat or go backward (after a Git merge or
+  `repair --conflict-markers`), the next-page note gives `--after-pos K`, a ledger
+  line position, so no event is skipped. A query that matches nothing says so.
+- `--from-session S` shows only that session's events; `--other-sessions` hides
+  your own. `--session` after `recent` is your identity, as for every command.
+- `export --from-seq/--to-seq` select by the stored sequence number, not by
+  ledger order; after a merge, export by time or thread instead.
 - `show ID --field NAME` pages one field of the latest event for an ID (or of an
   exact event UUID): `note`, `body`, `cmd`, `research`, `sources`, `metrics`, a
   dotted path such as `research.recipe`, or `event` for the whole event. Pages are

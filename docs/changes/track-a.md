@@ -6,8 +6,8 @@
 
 - Session identity from the harness (`bin/research_identity.py`). Without
   `--session` or `RMEM_SESSION`, rmem derives the session from the conversation:
-  `CLAUDE_CODE_SESSION_ID` becomes `claude-<first 8 hex>`, `CODEX_THREAD_ID`
-  becomes `codex-<first 8 hex>` (Codex wins when both are set). Claude Code and
+  `CLAUDE_CODE_SESSION_ID` becomes `claude-<full ID>`, `CODEX_THREAD_ID`
+  becomes `codex-<full ID>` (Codex wins when both are set; the review changed the first 8 hex digits to the full ID because UUIDv7 prefixes are timestamps). Claude Code and
   Codex shells forget exported variables between tool calls, so agents can now
   omit `--session` there.
 - Every appended event records `harness_session` (the full conversation ID) when

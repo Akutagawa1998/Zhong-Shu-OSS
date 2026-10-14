@@ -17,18 +17,25 @@ rmem finds the session in this order:
 1. `--session ID` on the command line (before or after the command name);
 2. the environment variable `RMEM_SESSION`;
 3. inside Claude Code or Codex, the conversation's own ID:
-   `CLAUDE_CODE_SESSION_ID` becomes `claude-<first 8 hex digits>` and
-   `CODEX_THREAD_ID` becomes `codex-<first 8 hex digits>`. When both are set
-   (Codex started from inside Claude Code), the Codex ID is used.
+   `CLAUDE_CODE_SESSION_ID` becomes `claude-<full conversation ID>` and
+   `CODEX_THREAD_ID` becomes `codex-<full thread ID>` (the whole ID, because
+   Codex thread IDs begin with a timestamp, so a prefix would be shared by
+   conversations started within the same minute). When both are set (Codex
+   started from inside Claude Code), the Codex ID is used; `whoami`, `status`
+   and `claim` warn about it, because a Claude Code conversation started from a
+   shell that inherited `CODEX_THREAD_ID` must pass its own `--session`.
 
 Claude Code and Codex run every tool call in a new shell, so an exported
 `RMEM_SESSION` is lost after the call. In those tools, either pass `--session`
 on every call or omit it and let rmem derive the session. Never generate a new
 ID per command, and never share one ID between two conversations. Parallel
 subagents inside one conversation share its harness ID; give each of them an
-explicit `--session` of its own. A conversation that already wrote under an
-explicit session before upgrading keeps passing that session: the derived ID is
-a different session and does not own the old one's leases.
+explicit `--session` of its own. When `CLAUDE_CODE_CHILD_SESSION` is set (a
+Claude Code subagent) and no session is given, `whoami`, `status`, `doctor`,
+`claim` and `release` warn that the derived session is shared. A conversation
+that already wrote under an explicit session before upgrading keeps passing
+that session; the optional hooks find it by its recorded conversation ID (see
+below).
 
 Every appended event also records `harness_session`, the full conversation ID,
 when one is available, and `effort` from `CLAUDE_EFFORT` when that is set.
@@ -67,8 +74,12 @@ and `session start` itself. `status` shows the same warning at the top.
 To continue after a fork, use a new session and link the old one:
 
 ```bash
-rmem session start --parent claude-034dbdbb   # omit --session to derive this conversation's own ID
+rmem session start --parent claude-034dbdbb-9890-4a67-8aef-ead70efd6013   # omit --session to derive this conversation's own ID
 ```
+
+The refusal names both full conversation IDs. When the refused session is the one
+derived for this conversation (someone used it explicitly elsewhere), pass an
+explicit new `--session` instead of omitting it.
 
 Writes from processes without a harness ID (people at a terminal, scripts,
 cron jobs) are not checked. `rmem check` warns when a session already has events
@@ -295,8 +306,11 @@ rmem hooks install --claude [--project DIR] --write  # merges, keeping a backup
 rmem hooks install --codex                           # prints an AGENTS.md snippet
 ```
 
-For Claude Code, rmem merges into `<project>/.claude/settings.json` (the working
-directory by default, never the hub):
+For Claude Code, rmem merges into `<project>/.claude/settings.local.json` (the
+working directory by default, never the hub). That is the per-user, per-device
+settings file, which Claude Code keeps out of Git: the hook commands hold this
+device's absolute hub path, which is per device for the same reason `.rmem` is
+(see GIT.md). Install the hooks once on each device and checkout:
 
 - `SessionStart` hooks with the matchers `startup`, `resume` and `compact`
   that run `RMEM_HUB=<hub> <hub>/bin/rmem resume --hook`;
@@ -304,7 +318,7 @@ directory by default, never the hub):
   `RMEM_HUB=<hub> <hub>/bin/rmem checkpoint --auto`.
 
 Existing settings and hooks are kept; a hook already present is not added twice;
-the old file is copied to `settings.json.rmem-backup-<UTC time>` first. A file
+the old file is copied to `settings.local.json.rmem-backup-<UTC time>` first. A file
 that is not valid JSON, or whose `hooks` entries have an unexpected shape, is
 refused and left unchanged. To turn the hooks off, delete those entries.
 
@@ -322,10 +336,15 @@ with `/hooks` after installing:
 
 `--hook` (and `checkpoint --auto`) read that JSON for at most two seconds. When
 the hook process has no `CLAUDE_CODE_SESSION_ID`, rmem takes the conversation ID
-from `session_id`, so the derived session is the same as in the conversation's
-own tool calls. `resume --hook` prints a short message instead of failing, so a
-broken hub never blocks a session. A new conversation that is not a fork also
-gets the card; it then says the session has no events yet.
+from `session_id`. The hooks pass no `--session`, so they start from the derived
+session (`claude-<conversation ID>`). When that session has no events but the
+conversation wrote under an explicit `--session` (every event records the full
+conversation ID), the card and the automatic checkpoint use that explicit
+session instead, the most recently active one if there are several; the card
+says so and names the others. `resume` without `--hook` does the same.
+`resume --hook` prints a short message instead of failing, so a broken hub never
+blocks a session. A new conversation that is not a fork also gets the card; it
+then says the session has no events yet.
 
 Codex has no session-start hook that rmem relies on. `hooks install --codex`
 prints an AGENTS.md section that tells the agent to run `rmem resume` at the

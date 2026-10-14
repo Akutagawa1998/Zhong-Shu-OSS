@@ -26,7 +26,8 @@ or importing history. For existing projects use [BOOTSTRAP.md](BOOTSTRAP.md).
 
 Use one stable, unique session identity for each agent conversation: pass the
 same `--session` on every call, or omit it inside Claude Code or Codex so rmem
-derives it from the conversation. A forked conversation starts its own session
+derives it from the conversation. A subagent or parallel worker inside one
+conversation shares its ID, so it passes its own `--session`. A forked conversation starts its own session
 with `rmem session start --parent OLD`. Take a thread lease (`rmem claim`) while
 you change its plan or run a stretch of experiments; logging needs no claim but is
 refused while another session holds a live lease. Follow [AGENTS.md](AGENTS.md)
