@@ -26,7 +26,9 @@ Claude Code and Codex run every tool call in a new shell, so an exported
 on every call or omit it and let rmem derive the session. Never generate a new
 ID per command, and never share one ID between two conversations. Parallel
 subagents inside one conversation share its harness ID; give each of them an
-explicit `--session` of its own.
+explicit `--session` of its own. A conversation that already wrote under an
+explicit session before upgrading keeps passing that session: the derived ID is
+a different session and does not own the old one's leases.
 
 Every appended event also records `harness_session`, the full conversation ID,
 when one is available, and `effort` from `CLAUDE_EFFORT` when that is set.
