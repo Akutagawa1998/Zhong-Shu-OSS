@@ -98,7 +98,7 @@ outside resource) and asks others not to write there for now.
 `project-state`) need no claim. Each write is checked inside the hub lock and is
 refused only while **another** session holds a live lease on that thread. A
 writer that holds no lease appends normally, without claim and release events.
-Requests (added in a later version) are never refused by a lease. A thread slug
+Requests (`rmem request`, below) are never refused by a lease. A thread slug
 that has no file and no events is refused as a probable typo; create a new
 thread with `rmem claim SLUG` (and release it if you need no lease).
 
@@ -152,3 +152,182 @@ that thread's own lease. Only the global STATE sections (goal, constraints,
 settled decisions, open questions), MAP, `findings/`, `records/` and
 `highlights/` need the `project-state` lease. This keeps `project-state` from
 becoming a queue that every session waits for.
+
+## Requests
+
+A request asks another thread, role or session for something and stays visible
+until it is answered. Free-text notes such as "REQUEST TO …" inside a thread are
+easy to miss after a compaction or a fork; a request has an addressee, an ID and
+a state.
+
+```bash
+rmem request --to role:exec-7b --id REQ-7B-E3 --blocking \
+    --note "rerun E3 with seed 2 before the next stage"
+rmem request --to thread:internalization-7b --id REQ-DOSE --note "add the dose sweep" \
+    --user-decision --quote "do the dose sweep before the paper figures"
+rmem inbox                      # open requests for this session, its role and its threads
+rmem ack REQ-7B-E3 --note "queued after the current run"
+rmem close REQ-7B-E3 --by '#3512'                  # the event that did the work
+rmem close REQ-DOSE --reason "superseded by REQ-DOSE2" --status withdrawn
+```
+
+- Addresses are `thread:SLUG`, `role:ROLE` (a key of `roles` in
+  `hub-config.json` when roles are configured) and `session:SESSION`.
+- A request reaches a session when it names the session, the role the session
+  recorded with `rmem session start --role`, a thread it leases, or a thread its
+  role lists under `roles.ROLE.threads` (see [CONFIG.md](CONFIG.md)).
+- States: open → acked → done, withdrawn or rejected. `rmem ack ID` acknowledges
+  (once; a second ack writes nothing). `rmem close ID` needs `--by EVENT`, the
+  event that completed it (an event ID, its first 8 or more hex digits, or
+  `#SEQUENCE` as `rmem recent` shows it; quote `'#42'` in the shell), or
+  `--reason TEXT`, which is recorded as the note. `--status` defaults to `done`.
+- Anyone may acknowledge or close a request. The event records `relation`:
+  `addressee`, `requester` or `other`, and rmem prints a note for `other`.
+- A request may name a thread that another session leases: requests are never
+  refused by a lease. With `--to thread:T` the request is filed in T (so
+  `rmem recent --thread T` shows it); `--thread T` files it elsewhere. A thread
+  slug with no file and no events is refused as a probable typo.
+- A request that carries a user decision (`--user-decision`) must cite the user:
+  `--source EVENT` names the event that recorded the decision, `--quote` keeps
+  the user's exact words. Without either it is refused, so a session's own
+  proposal is never recorded as the user's division of work.
+- Request IDs share the event `id` field, so `rmem show REQ-7B-E3` lists a
+  request's history. An ID already used by an experiment or another kind of event
+  is refused.
+- `rmem status` starts with the open requests addressed to the caller (count
+  and up to 5 lines, blocking first) and a count of open requests for others.
+  `rmem resume` shows them too. `rmem check` warns about each open request that
+  nobody acknowledged within `requests.ack_warn_days` (2 days by default).
+
+## Lessons
+
+A lesson is one collaboration rule and the reason for it: how to commit, which
+clock to quote, which session drives which jobs. Rules like these used to live
+in one agent's private memory, where other agents and later sessions could not
+see them. A lesson lives in the hub, where every agent reads it.
+
+```bash
+rmem lesson add --id L-commits --rule "One Git commit per ledger event, with the event's time" \
+    --why "history stays bisectable and in time order" --quote "commit each event separately"
+rmem lesson add --id L-torch-clock --applies-to role:exec-7b \
+    --rule "Copy log timestamps from the cluster's date output" --why "estimates were wrong twice"
+rmem lesson add --id L-commits-2 --supersedes L-commits --rule "…" --why "…"
+rmem lesson list [--applies-to thread:T|role:R|all] [--all]
+rmem lesson export --format claude-memory      # or codex-agents
+```
+
+- `lesson add` writes `lessons/<ID>.md` (rule, reason, scope, source) and a
+  `lesson` event that records the file's SHA-256. The ledger event is the source
+  of truth: change a lesson by adding a new one with `--supersedes OLD`. A
+  superseded lesson is hidden from `list` and `status` but kept; `list --all`
+  shows it. `rmem check` warns when a lesson file is missing or edited.
+- `--applies-to` is `all` (default), `thread:SLUG` or `role:ROLE`. `status`
+  shows at most 5 lesson titles that apply to the caller (lessons for all, its
+  role and its threads); `resume` shows up to 8.
+- `--source EVENT` or `--quote` records where the rule came from.
+- `lesson export` prints Markdown and never writes a file. `claude-memory` is
+  one feedback-style memory file (front matter with `name`, `description` and
+  `type: feedback`, then each rule with **Why:** and **How to apply:** lines),
+  as far as we know the layout of Claude Code auto-memory; paste it into one
+  memory file. `codex-agents` is an AGENTS.md section. Re-export after a change
+  instead of editing the pasted copy.
+
+## Pending items and checkpoints
+
+Some state belongs to one conversation and is lost in a compaction: the options
+you just gave the user, a question you are waiting on, the next step you were
+about to take.
+
+```bash
+rmem pending add --id P-seeds --note "offered the user A) seed 2 only, B) seeds 2 and 3, C) wait"
+rmem pending close P-seeds --note "the user chose B" --quote "B, and keep seed 2 as the default"
+rmem pending list [--all]
+rmem checkpoint --note "next step: compare E4 with E3 on the native split"
+rmem checkpoint --thread internalization-7b --note "next step: …"
+```
+
+- A pending item stays open until `pending close`; its ID can be reused after
+  that. Close it with the user's exact words in `--quote` when the answer is a
+  decision: other sessions see a quoted close in their "decisions" list.
+- A checkpoint is an append-only event with one next step. `--thread T` files it
+  in T and is refused while another session holds a live lease on T, like a log.
+  Writing a checkpoint, like any event, keeps your leases live.
+- `checkpoint --auto` is meant for hooks: it writes a short automatic note,
+  writes nothing for a session that has not written to this hub yet (other
+  conversations in the same project), and never fails (a problem is printed and
+  the exit code is 0).
+
+## Resuming after compaction, a resume or a fork
+
+Run `rmem resume` first. It is read-only and prints one bounded card
+(`resume.max_chars`, 6,000 characters by default; `--max-chars N`):
+
+1. identity: role, model, effort, parent, start, last activity and the fork check;
+   for a session without events, a hint to run `session start --parent` and the
+   most recent sessions;
+2. open requests addressed to it (blocking first);
+3. its open pending items;
+4. its latest checkpoints;
+5. its leases with last activity and expiry, and the Next step section of each
+   leased thread (and of `--thread T`);
+6. decisions by other sessions since its last event (`decision` events, closes of
+   pending items with a quote, and requests that carry a user decision);
+7. the authority entries of MAP.md (an "Authority" or "controller" section, or
+   table rows that name one), never the whole file;
+8. lessons that apply to it;
+9. its recent events (`resume.recent_events`, `-n N`) and, with `--thread T`,
+   that thread's latest events;
+10. lines that feature modules and plugins add through `resume_sections`.
+
+The sections run from most to least urgent, and the card is cut at its budget.
+A forked session that ran `rmem session start --parent OLD` also sees the
+parent's pending items, checkpoints and recent events, and requests addressed to
+the parent. Then read only the threads and evidence that the next step needs.
+
+## Optional hooks
+
+Hooks make resume and checkpoint automatic. They are optional, and rmem writes a
+settings file only with `--write`.
+
+```bash
+rmem hooks install --claude [--project DIR]          # prints what it would merge
+rmem hooks install --claude [--project DIR] --write  # merges, keeping a backup
+rmem hooks install --codex                           # prints an AGENTS.md snippet
+```
+
+For Claude Code, rmem merges into `<project>/.claude/settings.json` (the working
+directory by default, never the hub):
+
+- `SessionStart` hooks with the matchers `startup`, `resume` and `compact`
+  that run `RMEM_HUB=<hub> <hub>/bin/rmem resume --hook`;
+- `PreCompact` hooks with the matchers `auto` and `manual` that run
+  `RMEM_HUB=<hub> <hub>/bin/rmem checkpoint --auto`.
+
+Existing settings and hooks are kept; a hook already present is not added twice;
+the old file is copied to `settings.json.rmem-backup-<UTC time>` first. A file
+that is not valid JSON, or whose `hooks` entries have an unexpected shape, is
+refused and left unchanged. To turn the hooks off, delete those entries.
+
+This relies on what we know of Claude Code hooks; check it against your version
+with `/hooks` after installing:
+
+- the settings shape `{"hooks": {"SessionStart": [{"matcher": "compact",
+  "hooks": [{"type": "command", "command": "…"}]}], "PreCompact": [...]}}`;
+- `SessionStart` runs on a new conversation, a resumed one and after a
+  compaction (sources `startup`, `resume`, `compact`), and its standard output
+  is added to the model's context;
+- `PreCompact` runs before a compaction (`auto` or `manual`);
+- the hook receives a JSON object on standard input with `session_id`,
+  `hook_event_name` and `source` or `trigger`.
+
+`--hook` (and `checkpoint --auto`) read that JSON for at most two seconds. When
+the hook process has no `CLAUDE_CODE_SESSION_ID`, rmem takes the conversation ID
+from `session_id`, so the derived session is the same as in the conversation's
+own tool calls. `resume --hook` prints a short message instead of failing, so a
+broken hub never blocks a session. A new conversation that is not a fork also
+gets the card; it then says the session has no events yet.
+
+Codex has no session-start hook that rmem relies on. `hooks install --codex`
+prints an AGENTS.md section that tells the agent to run `rmem resume` at the
+start of a session and after a compaction, a resume or a fork, and to write a
+checkpoint before a long wait. Paste it yourself; rmem never writes AGENTS.md.

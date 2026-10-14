@@ -111,6 +111,35 @@ UUID. After stash/checkout/restore, inspect any `status`/`check` mismatch and th
 intended history; do not assume an existing claim file is a valid grant. Follow
 [CONSISTENCY.md](CONSISTENCY.md) for deliberate recovery and legacy compatibility.
 
+## Requests, lessons and resuming
+
+Sessions hand work to each other with requests instead of free-text notes:
+
+```bash
+python3 .research-memory/bin/rmem request --to role:reviewer --id REQ-E42 --blocking --note 'Check the E42 seed match'
+python3 .research-memory/bin/rmem inbox                  # open requests for this session, its role and threads
+python3 .research-memory/bin/rmem ack REQ-E42
+python3 .research-memory/bin/rmem close REQ-E42 --by '#118'   # the event that did the work
+```
+
+A request is addressed to `thread:SLUG`, `role:ROLE` or `session:SESSION`, moves
+from open to acked to done, withdrawn or rejected, and may be filed in a thread
+that another session leases. Open requests lead `status` for their addressee;
+`check` warns when one waits longer than `requests.ack_warn_days` for an ack. A
+request that passes on a user decision must cite it (`--source EVENT` or
+`--quote`). Collaboration rules go into `rmem lesson add --rule … --why …`
+(`lessons/<ID>.md`), which `status` lists and `lesson export` prints for Claude
+auto-memory or a Codex AGENTS.md.
+
+Within a conversation, `rmem pending add|close` records what you wait for (such as
+options given to the user) and `rmem checkpoint --note 'next step: …'` the next
+step. After a compaction, a resume or a fork, `rmem resume` prints one bounded
+card (6,000 characters by default) with identity, requests, pending items,
+checkpoints, leases and their next steps, new decisions by others, lessons and
+MAP authority entries. `rmem hooks install --claude --write` optionally makes
+Claude Code run it at session start and write a checkpoint before compaction; it
+is a dry run without `--write`. See [HANDOFF.md](HANDOFF.md).
+
 ## Record evidence and recover context
 
 `status`, `recent`, and `run` output is bounded by characters as well as lines.

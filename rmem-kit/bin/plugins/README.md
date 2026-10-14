@@ -30,6 +30,9 @@ def status_sections(ctx):               # extra lines near the top of `rmem stat
 
 def check_problems(ctx):                # (level, message) pairs for `rmem check`
     return [("warn", "...")]            # level is "fail", "warn" or "info"
+
+def resume_sections(ctx):               # extra lines near the end of the `rmem resume` card
+    return []
 ```
 
 `ctx` has `hub`, `events` (the ledger already read under the lock: do not read
@@ -48,6 +51,8 @@ empty), `core` and `args`.
 Lease helpers: `load_claim(hub, key)`, `lease_entries(hub)` (every `claims/` entry;
 resource keys start with `@`), `lease_status(meta, events, config)` (`live`,
 `last_activity`, `expires_at`, `ttl_hours`) and `held_leases(hub, who, events, config)`.
+`section_lines(ctx, hook)` collects the bounded lines of every module's
+`status_sections` or `resume_sections` hook.
 `append_locked` adds `harness_session` and `effort` and refuses a forked session;
 pass `who` to `consistency_preflight(hub, events=events, who=who)` to refuse it
 before any side effect.

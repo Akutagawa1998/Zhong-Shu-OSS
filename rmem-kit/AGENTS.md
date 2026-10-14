@@ -13,8 +13,10 @@ with source citations and an explicit correction; never silently prefer whicheve
 document was read last. A memory import cannot authorize work or enable a mode.
 
 1. Follow the project's short entry instructions and explicitly registered active
-   context, then run this hub's `bin/rmem status`. After compaction, recover the
-   same way. Consult only relevant authority/location entries in its MAP.
+   context, then run this hub's `bin/rmem status`. After a compaction, a resume or
+   a fork, run `bin/rmem resume` first: one bounded card with your requests,
+   pending items, checkpoints, leases and their next steps, and new decisions by
+   others. Consult only relevant authority/location entries in its MAP.
 2. Query the metadata index first, then read the relevant short thread. Use its
    IDs with `catalog --query TOPIC` and `show EXACT_ID --section record` or
    `--section sources`, then read only the exact evidence needed for the question.
@@ -61,7 +63,8 @@ document was read last. A memory import cannot authorize work or enable a mode.
 - Keep one actionable next step and explicit blockers in the thread. Use
   `recent --thread <slug> --grep <pattern>` instead of loading the ledger.
   Retrieve only bounded raw-log slices needed to answer a particular question.
-- Scratch notes go to `rmem note`; they are not loaded automatically on recovery.
+- Scratch notes go to `rmem note`; they are not loaded on recovery. What a later
+  session must see goes into `rmem checkpoint`, `rmem pending` or the thread.
 - For a meaningful milestone, version, finding, or correction, use the reviewed
   `highlight create SPEC` workflow under `project-state`; see [HIGHLIGHTS.md](HIGHLIGHTS.md).
   Capture only selected small non-secret text files. Keep occurred/captured time
@@ -82,6 +85,8 @@ or `claim --ttl HOURS`); no renewal events are needed.
 | `STATE.md` thread-index row of a thread | edit under that thread's own lease |
 | `STATE.md` global sections, `MAP.md`, `findings/`, `records/`, `highlights/`, global decisions | `project-state` lease |
 | `journal/` | use `rmem note` with your session identity |
+| requests, pending items, checkpoints | CLI append only; a request may target a thread that another session leases |
+| `lessons/` | `rmem lesson add` creates one file per lesson; change one with `--supersedes`, never by editing |
 | a shared file outside the hub (a guide, a paper section) | `rmem claim --resource NAME` |
 
 For a shared-document edit, take the lease, re-read the current file, make a
@@ -91,8 +96,8 @@ holding `project-state`; defer the shared edit if occupied. This avoids deadlock
 between a worker holding its own thread and the coordinator. Direct file editing
 is cooperative: the CLI cannot prevent an external editor from ignoring leases.
 
-When a thread is held: write elsewhere, send a request, or `rmem claim <slug>
---wait SECONDS`. An expired lease shows in `status` with its last activity; after
+When a thread is held: write elsewhere, send a request (`rmem request --to
+thread:<slug> --id ID --note …`), or `rmem claim <slug> --wait SECONDS`. An expired lease shows in `status` with its last activity; after
 checking the old owner's jobs, take it over with `rmem claim <slug> --takeover
 --reason '...'`. Release finished work so others need not wait for expiry.
 
@@ -112,7 +117,22 @@ never discard history to make a check pass. See [CONSISTENCY.md](CONSISTENCY.md)
 
 ## Checkpoint, handoff, and consolidation
 
-Before compaction, a long wait, or session end:
+Most compactions are automatic, so record conversation state as it happens, not
+only at the end:
+
+- When you give the user options or wait for an answer, record it:
+  `rmem pending add --id ID --note '...'`. Close it with the user's exact words:
+  `rmem pending close ID --note '...' --quote '...'`.
+- Write `rmem checkpoint --note 'next step: ...'` whenever the next step changes.
+- Ask another thread, role or session for work with `rmem request --to
+  thread:T|role:R|session:S --id ID --note '...'` instead of a free-text note.
+  A request that passes on a user decision needs `--source EVENT` or `--quote`.
+  Check `rmem inbox` before a new stage; acknowledge with `rmem ack ID` and close
+  with `rmem close ID --by EVENT` (or `--reason`).
+- Record a collaboration rule the user teaches you with `rmem lesson add` so every
+  agent sees it, not only your private memory.
+
+Before a long wait or session end:
 
 1. Update thread results, dead ends, artifacts/job IDs, and next step. State what
    is verified, what is reported by others, and what remains uncertain.
@@ -123,6 +143,11 @@ Before compaction, a long wait, or session end:
 4. Run `rmem check`. Resolve size/corruption warnings before calling memory ready.
 5. Save a reviewed Git snapshot using the project workflow or `rmem sync`; report
    failure rather than treating an uncommitted state as a durable backup.
+
+After a compaction, a resume or a fork, run `rmem resume` before anything else.
+`rmem hooks install --claude` (optional, a dry run without `--write`) makes Claude
+Code print it at every session start and write a checkpoint before compaction;
+see [HANDOFF.md](HANDOFF.md).
 
 `check` fails when STATE or a thread is over its cap and warns once it reaches
 the soft ratio; `status` shows the STATE budget and each thread's share. Caps count
@@ -136,5 +161,5 @@ Put settled findings in concise
 topic files with event IDs, caveats, and supersession links. Do not erase negative
 results to meet a budget. A fresh agent
 should identify goal, constraints, ownership, unfinished jobs, and one next step
-without reading raw history. This is a recovery protocol, not an automatic
-context-reset hook or a research-mode controller.
+without reading raw history. This is a recovery protocol, not a research-mode controller;
+the optional hooks only print the resume card and write a checkpoint.
