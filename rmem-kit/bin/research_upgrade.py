@@ -346,7 +346,7 @@ def cmd_upgrade(a, core):
         return 0
     who = core.actor(a, required=True)
     with core.hub_lock(hub):
-        core.consistency_preflight(hub)
+        core.consistency_preflight(hub, who=who)  # WHY: refuse a forked conversation before any file changes
         plan = make_plan(core, hub, kit)
         if plan.blocked:
             raise core.RmemError(f"upgrade refused: kit code files have local changes ({', '.join(plan.blocked)}); "

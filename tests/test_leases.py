@@ -74,6 +74,9 @@ class LeaseTests(unittest.TestCase):
         self.call("run", "--thread", "alpah", "--id", "E3", "--", sys.executable, "-c", "print(1)", ok=False)
         self.assertEqual(self.ledger(), before)
         self.assertFalse((self.hub / "runs/E3").exists())
+        # project-state is the protocol's own thread: a fresh hub accepts it without a claim.
+        self.assertFalse((self.hub / "threads/project-state.md").exists())
+        self.call("log", "--thread", "project-state", "--kind", "decision", "--note", "no claim needed")
         self.call("check")
 
     def test_live_lease_of_another_session_refuses_its_writes(self):

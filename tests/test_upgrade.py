@@ -44,9 +44,9 @@ class UpgradeTests(unittest.TestCase):
         self.assertNotEqual(source, updated, "KIT_FILES literal changed shape; update this test")
         (self.kit / "bin/rmem").write_text(updated)
 
-    def call(self, *args, ok=True):
+    def call(self, *args, ok=True, env=None):
         result = subprocess.run([sys.executable, str(CLI), *map(str, args)], cwd=self.root,
-                                env=self.env, capture_output=True, text=True, timeout=60)
+                                env=env or self.env, capture_output=True, text=True, timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         else:
@@ -117,6 +117,14 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("Nothing to upgrade: the hub already has kit 0.9.0 apart from the conflicts above.", again)
         self.assertIn("nothing recorded", self.upgrade("--apply").stdout)
         self.assertEqual(len([e for e in self.events() if e["kind"] == "kit_upgraded"]), 1)
+
+    def test_a_forked_conversation_is_refused_before_any_file_changes(self):
+        self.call("log", "--note", "binds session-a", env={**self.env, "CLAUDE_CODE_SESSION_ID": "11111111-1111-4111-8111-111111111111"})
+        before = self.snapshot()
+        forked = {**self.env, "CLAUDE_CODE_SESSION_ID": "22222222-2222-4222-8222-222222222222"}
+        refused = self.call("upgrade", "--from", self.kit, "--apply", env=forked, ok=False).stderr
+        self.assertIn("forked or copied conversation", refused)
+        self.assertEqual(self.snapshot(), before)
 
     def test_a_locally_changed_code_file_blocks_apply_until_resolved(self):
         with (self.hub / "bin/research_records.py").open("a") as stream:

@@ -152,6 +152,67 @@ class EmbeddedGitTests(unittest.TestCase):
         self.assertNotIn("staged.txt", self.git("show", "--name-only", "--format=", "HEAD"))
         self.assertEqual(self.git("status", "--porcelain", "--", ".research-memory"), "")
 
+    def test_untracked_files_rmem_does_not_write_are_named_and_need_a_review(self):
+        self.rmem("log", "--id", "E1", "--note", "one event")
+        (self.hub / "augment_plan").mkdir()
+        (self.hub / "augment_plan/draft.md").write_text("an unreviewed draft\n")
+        (self.hub / "threads/alpha.md").write_text("# Thread: alpha\n")
+        (self.hub / "local-roots.json").write_text("{}\n")
+        capture = self.hub / "highlights/.capture-abc123"
+        capture.mkdir(parents=True)
+        (capture / "manifest.json").write_text("{}\n")
+        (self.hub / "leftover.md.tmp").write_text("partial write\n")
+        before = self.head()
+        refused = self.rmem("sync", "--embedded", "--per-event", ok=False).stderr
+        self.assertIn("not files rmem writes: .research-memory/augment_plan/draft.md", refused)
+        self.assertIn("--include-untracked", refused)
+        self.assertEqual(self.head(), before)
+        dry = self.rmem("sync", "--embedded", "--per-event", "--include-untracked", "--dry-run").stdout
+        self.assertIn("Hub files besides the ledger: 2 added, 0 modified, 0 deleted", dry)
+        self.assertIn("  A .research-memory/augment_plan/draft.md", dry)
+        self.assertIn("  A .research-memory/threads/alpha.md", dry)
+        # Secret-looking names or contents and oversized files are refused even with --include-untracked.
+        (self.hub / ".env.local").write_text("API_TOKEN=abc\n")
+        (self.hub / "threads/beta.md").write_text('# Thread: beta\npassword = "hunter2-hunter2"\n')
+        (self.hub / "big.bin").write_bytes(b"\0" * (6 * 1024 * 1024))
+        refused = self.rmem("sync", "--embedded", "--include-untracked", ok=False).stderr
+        self.assertIn(".research-memory/.env.local (the name looks like a secret", refused)
+        self.assertIn(".research-memory/threads/beta.md (the content looks like a key, token or password", refused)
+        self.assertIn(".research-memory/big.bin (6.0 MB, above storage.file_warn_mb 5)", refused)
+        self.assertNotIn("hunter2", refused)
+        self.assertEqual(self.head(), before)
+        for name in (".env.local", "threads/beta.md", "big.bin"):
+            (self.hub / name).unlink()
+        output = self.rmem("sync", "--embedded", "--include-untracked").stdout
+        self.assertIn("  A .research-memory/augment_plan/draft.md", output)
+        tracked = self.git("ls-files", ".research-memory").splitlines()
+        self.assertIn(".research-memory/augment_plan/draft.md", tracked)
+        for name in ("local-roots.json", ".capture-abc123", "leftover.md.tmp"):
+            self.assertFalse(any(name in path for path in tracked), name)
+
+    def test_sync_holds_only_a_shared_lock_while_it_builds_commits(self):
+        module = load_core()
+        research_git = sys.modules["research_git"]
+        self.append({"ts": ago(hours=2), "kind": "exp", "id": "E1"}, {"ts": ago(hours=1), "kind": "exp", "id": "E2"})
+        real_build = research_git.build_commits
+        appended = []
+
+        def build_while_another_session_writes(*args, **kwargs):
+            other = {**self.env, "RMEM_SESSION": "session-b"}
+            appended.append(subprocess.run([sys.executable, str(CLI), "log", "--id", "E3", "--note", "meanwhile"],
+                                           env=other, capture_output=True, text=True, timeout=20))
+            return real_build(*args, **kwargs)
+
+        args = SimpleNamespace(embedded=True, per_event=True, dry_run=False, message=None, include_untracked=False,
+                               agent="codex", session="session-a")
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(research_git, "build_commits", build_while_another_session_writes), \
+                contextlib.redirect_stdout(io.StringIO()):
+            research_git.cmd_sync_embedded(args, module.core)
+        self.assertEqual(appended[0].returncode, 0, appended[0].stderr)
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "Hub: exp E2")
+        self.assertIn("Hub: exp E3", self.rmem("sync", "--embedded", "--per-event").stdout)
+
     def test_dry_run_changes_nothing_in_the_repository(self):
         self.append({"ts": ago(hours=2), "kind": "exp", "id": "E1"}, {"ts": ago(hours=1), "kind": "exp", "id": "E2"})
 
@@ -326,6 +387,23 @@ class EmbeddedGitTests(unittest.TestCase):
         self.assertEqual(self.rmem("check").stdout.splitlines()[-1], "ok")
         self.assertNotIn("ledger.jsonl.bak", self.git("status", "--porcelain", "--untracked-files=all"))
         self.assertEqual([json.loads(line)["event_id"] for line in repaired[:3]], [e["event_id"] for e in events])
+
+    def test_a_forked_conversation_changes_no_file_in_repair_or_link(self):
+        bound = {**self.env, "CLAUDE_CODE_SESSION_ID": "11111111-1111-4111-8111-111111111111"}
+        forked = {**self.env, "CLAUDE_CODE_SESSION_ID": "22222222-2222-4222-8222-222222222222"}
+        self.rmem("log", "--id", "E1", "--note", "binds session-a to its conversation", env=bound)
+        conflicted = self.ledger.read_text() + "<<<<<<< HEAD\n=======\n>>>>>>> other\n"
+        self.ledger.write_text(conflicted)
+        refused = self.rmem("repair", "--conflict-markers", "--apply", env=forked, ok=False).stderr
+        self.assertIn("forked or copied conversation", refused)
+        self.assertEqual(self.ledger.read_text(), conflicted)
+        self.assertEqual(list(self.hub.glob("ledger.jsonl.bak-*")), [])
+        self.rmem("repair", "--conflict-markers", "--apply", env=bound)
+        self.assertEqual(json.loads(self.ledger.read_text().splitlines()[-1])["kind"], "ledger_repair")
+        project = self.root / "second-project"
+        project.mkdir()
+        self.assertIn("forked", self.rmem("link", project, env=forked, ok=False).stderr)
+        self.assertEqual(list(project.iterdir()), [])
 
     def test_repair_refuses_partial_lines_and_changes_nothing(self):
         self.append({"ts": ago(hours=2), "kind": "exp", "id": "E1"})

@@ -112,6 +112,8 @@ writer that holds no lease appends normally, without claim and release events.
 Requests (`rmem request`, below) are never refused by a lease. A thread slug
 that has no file and no events is refused as a probable typo; create a new
 thread with `rmem claim SLUG` (and release it if you need no lease).
+`project-state`, the protocol's own thread, is always accepted, so
+`highlight create` works on a fresh hub.
 
 ### Waiting, taking over and forcing
 

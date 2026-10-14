@@ -20,6 +20,7 @@ import time
 from types import SimpleNamespace
 
 import research_highlights as highlights
+import research_identity as identity
 
 EVENT_KINDS = {"ledger_repair"}
 EVENT_STRING_FIELDS = {"repair", "backup", "backup_sha256"}
@@ -34,6 +35,13 @@ LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_
                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE")
 HIGHLIGHT_CHECK_SECONDS = 10
 LIST_LIMIT = 30
+NAME_LIMIT = 20
+# Leftovers of interrupted highlight captures, restores and inits (tempfile.mkdtemp prefixes).
+TEMPORARY_PREFIXES = (".capture-", ".rmem-restore-", ".rmem-init-")
+# What rmem writes in a hub besides the kit files: untracked files here are committed by sync --embedded.
+HUB_DIRECTORIES = ("threads", "findings", "journal", "notes", "lessons", "history", "records", "highlights")
+HUB_FILES = ("STATE.md", "MAP.md", "ledger.jsonl", "hub-config.json", ".kit-manifest.json", "ARTIFACT_ROUTES.json",
+             "CONTEXT_INDEX.json", highlights.INDEX_NAME)
 
 
 class GitRefusal(ValueError):
@@ -315,11 +323,89 @@ def validate_event(event):
 # rmem sync --embedded
 
 def runtime_path(repo, path: str) -> bool:
-    """Runtime files that never go into a memory commit, even when an old .gitignore misses them."""
+    """Runtime and device-local files that never go into a memory commit, even when an old .gitignore misses
+    them: claims, runs, locks, ledger backups, local root overrides, and leftovers of interrupted writes."""
     relative = path[len(repo.prefix):]
     parts = relative.split("/")
-    return (parts[0] in ("claims", "runs") or "__pycache__" in parts or relative == ".rmem.lock"
+    return (parts[0] in ("claims", "runs") or "__pycache__" in parts or relative in (".rmem.lock", "local-roots.json")
+            or parts[-1].endswith(".tmp") or any(part.startswith(TEMPORARY_PREFIXES) for part in parts)
             or (len(parts) == 1 and relative.startswith((".rmem-lock", "ledger.jsonl.bak-"))))
+
+
+def written_by_rmem(relative: str, core) -> bool:
+    """Whether a hub-relative path is one that rmem or its documented workflow writes. Only these untracked
+    files are committed by default; anything else needs --include-untracked after a review."""
+    parts = relative.split("/")
+    if relative in HUB_FILES or relative in core.kit_files:
+        return True
+    if parts[0] == "bin":
+        return ((len(parts) == 2 and (parts[1] == "rmem" or parts[1] in core.kit_helpers))
+                or (len(parts) == 3 and parts[1] == "plugins" and parts[2].endswith((".py", ".md"))))
+    return (parts[0] in HUB_DIRECTORIES and len(parts) >= 2
+            and not any(part.startswith(".") and part != ".gitkeep" for part in parts[1:]))
+
+
+def path_names(paths, limit=NAME_LIMIT) -> str:
+    shown = ", ".join(clipped(path, 160) for path in paths[:limit])
+    return shown + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
+
+
+def new_file_problems(repo, paths, core, config) -> list:
+    """'path (reason)' for new files that must not be committed without a person's review: symlinks,
+    secret-looking names or contents, and files above storage.file_warn_mb. Frozen highlight copies and
+    kit files were checked when they were written and are skipped."""
+    limit = config["storage"]["file_warn_mb"] * 1024 * 1024
+    problems = []
+    for path in paths:
+        relative = path[len(repo.prefix):]
+        full = repo.top / path
+        reviewed = relative.startswith("highlights/") or relative.startswith("bin/") or relative in core.kit_files
+        try:
+            if full.is_symlink():
+                problems.append(f"{path} (a symlink)")
+                continue
+            if highlights.SECRET_NAME.search(full.name):
+                problems.append(f"{path} (the name looks like a secret or key file)")
+                continue
+            if reviewed:
+                continue
+            size = full.stat().st_size
+            if size > limit:
+                problems.append(f"{path} ({size / 1048576:.1f} MB, above storage.file_warn_mb "
+                                f"{config['storage']['file_warn_mb']:g})")
+                continue
+            data = full.read_bytes()
+        except OSError as exc:
+            problems.append(f"{path} (unreadable: {clipped(exc.strerror or exc, 80)})")
+            continue
+        if highlights.SECRET_TEXT.search(data.decode("utf-8", "replace")):
+            problems.append(f"{path} (the content looks like a key, token or password; it is not printed)")
+    return problems
+
+
+def stage_snapshot(repo, core, config, env, include_untracked) -> None:
+    """Stage the hub into the temporary index: every change to a tracked file, plus the untracked files
+    that rmem writes. Other untracked files are named and refused unless include_untracked; secret-looking
+    and oversized new files are always refused."""
+    git(repo.top, "add", "-u", "--", repo.spec, env=env)
+    listing = git(repo.top, "ls-files", "--others", "--exclude-standard", "-z", "--", repo.spec, env=env)
+    untracked = [path for path in nul_fields(listing) if not runtime_path(repo, path)]
+    expected = [path for path in untracked if written_by_rmem(path[len(repo.prefix):], core)]
+    others = [path for path in untracked if path not in set(expected)]
+    if others and not include_untracked:
+        raise GitRefusal(f"{len(others)} untracked file(s) under {repo.hub_path} are not files rmem writes: "
+                         f"{path_names(others)}. Review them; then commit the ones that belong to memory with "
+                         "`rmem sync --embedded --include-untracked`, and move the others out of the hub or list "
+                         "them in the hub's .gitignore. Nothing was committed")
+    chosen = expected + (others if include_untracked else [])
+    problems = new_file_problems(repo, chosen, core, config)
+    if problems:
+        raise GitRefusal(f"refusing to commit {len(problems)} new file(s) that need a person's review: "
+                         f"{path_names(problems)}. Move them out of the hub or list them in its .gitignore; if you "
+                         "reviewed one and it belongs in Git, commit it yourself with `git add` and `git commit`. "
+                         "Nothing was committed")
+    if chosen:
+        git(repo.top, "update-index", "--add", "-z", "--stdin", data=os.fsencode("\0".join(chosen) + "\0"), env=env)
 
 
 def drop_runtime_paths(repo, old, env) -> None:
@@ -455,70 +541,80 @@ def cmd_sync_embedded(a, core):
     message = core.one_line(a.message, "commit message", 1000) if a.message else f"rmem sync by {who['agent']}"
     config = core.load_config(hub)
     out = core.Output(config["caps"]["output_max_chars"])
-    with core.hub_lock(hub, shared=a.dry_run):
-        core.consistency_preflight(hub)
-        repo = repository(hub)
-        if repo is None:
-            raise GitRefusal("the hub is not inside a Git work tree (or git is not installed); `rmem sync --embedded` "
-                             "commits hub files into the repository that contains the hub")
-        ref, old = head(repo)
-        if ref is None:
-            raise GitRefusal("HEAD is detached; check out the branch that should carry the memory commits "
-                             "(for example `git switch main`) and run sync again")
-        busy = in_progress(repo)
-        if busy:
-            raise GitRefusal(f"a Git operation is in progress ({', '.join(busy)}); finish or abort it, run "
-                             "`rmem check`, then sync again")
-        staged = staged_hub_paths(repo, old)
-        if staged:
-            raise GitRefusal(f"you have staged changes under the hub path {repo.hub_path} "
-                             f"({clipped(', '.join(staged), 400)}); sync builds its own commits and will not mix "
-                             f"them with your staging. Unstage them with `git reset -q -- {shlex.quote(repo.hub_path)}` "
-                             "(working-tree files stay as they are) and run sync again")
-        if ledger_ignored(repo):
-            raise GitRefusal(f"Git ignores {repo.ledger} in {repo.top}; remove the ignore rule that covers the hub "
-                             "before syncing memory")
-        live = core.safe_path(hub, "ledger.jsonl").read_bytes()
-        with tempfile.TemporaryDirectory(prefix="rmem-sync-") as scratch:
-            env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+    with tempfile.TemporaryDirectory(prefix="rmem-sync-") as scratch:
+        env = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        # WHY: sync never appends to the hub, so a shared lock that holds the ledger still while the snapshot is
+        # staged is enough; the commits are built after it is released, so other sessions can keep writing.
+        with core.hub_lock(hub, shared=True):
+            core.consistency_preflight(hub)
+            repo = repository(hub)
+            if repo is None:
+                raise GitRefusal("the hub is not inside a Git work tree (or git is not installed); `rmem sync --embedded` "
+                                 "commits hub files into the repository that contains the hub")
+            ref, old = head(repo)
+            if ref is None:
+                raise GitRefusal("HEAD is detached; check out the branch that should carry the memory commits "
+                                 "(for example `git switch main`) and run sync again")
+            busy = in_progress(repo)
+            if busy:
+                raise GitRefusal(f"a Git operation is in progress ({', '.join(busy)}); finish or abort it, run "
+                                 "`rmem check`, then sync again")
+            staged = staged_hub_paths(repo, old)
+            if staged:
+                raise GitRefusal(f"you have staged changes under the hub path {repo.hub_path} "
+                                 f"({clipped(', '.join(staged), 400)}); sync builds its own commits and will not mix "
+                                 f"them with your staging. Unstage them with `git reset -q -- {shlex.quote(repo.hub_path)}` "
+                                 "(working-tree files stay as they are) and run sync again")
+            if ledger_ignored(repo):
+                raise GitRefusal(f"Git ignores {repo.ledger} in {repo.top}; remove the ignore rule that covers the hub "
+                                 "before syncing memory")
+            live = core.safe_path(hub, "ledger.jsonl").read_bytes()
             if a.dry_run:
                 # WHY: objects go to a throwaway store, so a dry run leaves the repository byte for byte unchanged.
                 (Path(scratch) / "objects").mkdir()
                 env.update(GIT_OBJECT_DIRECTORY=str(Path(scratch) / "objects"),
                            GIT_ALTERNATE_OBJECT_DIRECTORIES=str(repo.common_dir / "objects"))
             git(repo.top, *(("read-tree", old) if old else ("read-tree", "--empty")), env=env)
-            git(repo.top, "add", "-A", "--", repo.spec, env=env)
+            stage_snapshot(repo, core, config, env, getattr(a, "include_untracked", False))
             drop_runtime_paths(repo, old, env)
             final = output(git(repo.top, "write-tree", env=env))
-            base = output(git(repo.top, "rev-parse", f"{old}^{{tree}}")) if old else None
-            if final == base or (not old and not changed_paths(repo, old, env)):
-                print("no memory changes to commit")
-                return 0
-            commits = build_commits(repo, old, final, message, a.per_event, live, env, scratch)
-            if a.dry_run:
-                return report(out, core, config, repo, ref, old, commits, dry_run=True)
-            if head(repo) != (ref, old) or in_progress(repo):
-                raise GitRefusal("HEAD moved while the commits were built; nothing was changed. Run sync again")
-            zero = "0" * len(final)
-            moved = git(repo.top, "update-ref", "-m", f"rmem sync --embedded: {len(commits)} commit(s)",
-                        ref, commits[-1].oid, old or zero, check=False)
-            if moved.returncode:
-                raise GitRefusal(f"{ref} moved while the commits were built, so it was not updated (compare-and-swap "
-                                 f"failed: {clipped(moved.stderr.decode('utf-8', 'replace').strip(), 300)}); nothing "
-                                 "else changed. Run `rmem sync --embedded` again")
-        refreshed = git(repo.top, "reset", "-q", commits[-1].oid, "--", repo.spec, check=False)
-        if refreshed.returncode:
-            out.add(f"Warning: {ref} moved, but Git could not refresh the index for {repo.hub_path} "
-                    f"({clipped(refreshed.stderr.decode('utf-8', 'replace').strip(), 300)}); run "
-                    f"`git reset -q -- {shlex.quote(repo.hub_path)}` so `git status` stops showing old hub files as staged")
-    return report(out, core, config, repo, ref, old, commits, dry_run=False)
+        base = output(git(repo.top, "rev-parse", f"{old}^{{tree}}")) if old else None
+        changes = changed_paths(repo, old, env)
+        if final == base or (not old and not changes):
+            print("no memory changes to commit")
+            return 0
+        commits = build_commits(repo, old, final, message, a.per_event, live, env, scratch)
+        if a.dry_run:
+            return report(out, core, config, repo, ref, old, commits, changes, dry_run=True)
+        if head(repo) != (ref, old) or in_progress(repo):
+            raise GitRefusal("HEAD moved while the commits were built; nothing was changed. Run sync again")
+        zero = "0" * len(final)
+        moved = git(repo.top, "update-ref", "-m", f"rmem sync --embedded: {len(commits)} commit(s)",
+                    ref, commits[-1].oid, old or zero, check=False)
+        if moved.returncode:
+            raise GitRefusal(f"{ref} moved while the commits were built, so it was not updated (compare-and-swap "
+                             f"failed: {clipped(moved.stderr.decode('utf-8', 'replace').strip(), 300)}); nothing "
+                             "else changed. Run `rmem sync --embedded` again")
+    refreshed = git(repo.top, "reset", "-q", commits[-1].oid, "--", repo.spec, check=False)
+    if refreshed.returncode:
+        out.add(f"Warning: {ref} moved, but Git could not refresh the index for {repo.hub_path} "
+                f"({clipped(refreshed.stderr.decode('utf-8', 'replace').strip(), 300)}); run "
+                f"`git reset -q -- {shlex.quote(repo.hub_path)}` so `git status` stops showing old hub files as staged")
+    return report(out, core, config, repo, ref, old, commits, changes, dry_run=False)
 
 
-def report(out, core, config, repo, ref, old, commits, dry_run):
+def report(out, core, config, repo, ref, old, commits, changes, dry_run):
     branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
     start = old[:10] if old else "an empty branch"
     verb = "dry run: would create" if dry_run else "created"
     out.add(f"{verb} {len(commits)} commit(s) on {branch} after {start}, holding only files under {repo.hub_path}")
+    files = [(status, path) for status, path in changes if path != repo.ledger]
+    if files:
+        counts = {letter: sum(1 for status, _ in files if status == letter) for letter in "AMD"}
+        out.add(f"Hub files besides the ledger: {counts['A']} added, {counts['M']} modified, {counts['D']} deleted"
+                + (f" (showing {LIST_LIMIT})" if len(files) > LIST_LIMIT else ""))
+        for status, path in files[:LIST_LIMIT]:
+            out.add(f"  {status} {clipped(path, 200)}")
     shown = commits if len(commits) <= LIST_LIMIT else commits[:LIST_LIMIT // 2] + [None] + commits[-LIST_LIMIT // 2:]
     for commit in shown:
         if commit is None:
@@ -652,6 +748,11 @@ def cmd_repair(a, core):
                     "remove only these lines and record a ledger_repair event.")
             out.emit()
             return 0
+        # WHY: the full preflight refuses the CORRUPT rows that marker lines produce, so check the identity
+        # binding directly, before the backup and the rewrite, so a refused process changes nothing.
+        fork = identity.current_fork(list(core.events_locked(hub)), who.get("session"))
+        if fork:
+            raise GitRefusal(fork + "; nothing was changed")
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = core.safe_path(hub, f"ledger.jsonl.bak-{stamp}")
         mode = path.stat().st_mode & 0o777
@@ -661,11 +762,17 @@ def cmd_repair(a, core):
             stream.flush()
             os.fsync(stream.fileno())
         core.atomic_write(path, plan.kept.decode("utf-8"))
-        event = core.append_locked(hub, {
-            **who, "kind": "ledger_repair", "repair": "conflict_markers", "removed_lines": len(plan.markers),
-            "kept_events": plan.events, "removed_line_numbers": [number for number, _ in plan.markers[:50]],
-            "backup": backup.name, "backup_sha256": hashlib.sha256(data).hexdigest(),
-            "note": f"Removed {len(plan.markers)} Git conflict marker line(s); backup {backup.name}"})
+        try:
+            event = core.append_locked(hub, {
+                **who, "kind": "ledger_repair", "repair": "conflict_markers", "removed_lines": len(plan.markers),
+                "kept_events": plan.events, "removed_line_numbers": [number for number, _ in plan.markers[:50]],
+                "backup": backup.name, "backup_sha256": hashlib.sha256(data).hexdigest(),
+                "note": f"Removed {len(plan.markers)} Git conflict marker line(s); backup {backup.name}"})
+        except BaseException:
+            # An unrecorded rewrite could never be recorded later (a rerun finds no markers): put the bytes back.
+            core.atomic_write(path, data.decode("utf-8"))
+            backup.unlink(missing_ok=True)
+            raise
     out.add(f"repaired ledger.jsonl: removed {len(plan.markers)} marker line(s) ({shown}{more}); "
             f"{plan.events} events kept byte for byte.")
     out.add(f"Backup: {backup} (ignored by Git; delete it after review). Recorded: {core.fmt_event(event)}")

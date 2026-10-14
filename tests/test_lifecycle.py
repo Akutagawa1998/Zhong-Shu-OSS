@@ -1,7 +1,10 @@
 """Thread lifecycle (seal, reopen, archive, roll), staleness and multi-hop artifact
 routes. Disposable hubs only."""
+import contextlib
 import hashlib
+import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +13,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 KIT = Path(__file__).resolve().parents[1] / "rmem-kit"
@@ -162,6 +167,47 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.thread.read_text(), THREAD)
         self.assertEqual(destination.read_text(), "someone else's bytes")
         self.assertFalse([e for e in self.events() if e["kind"] == "thread_archived"])
+
+    def test_an_edit_made_while_archiving_is_never_lost(self):
+        if str(KIT / "bin") not in sys.path:
+            sys.path.insert(0, str(KIT / "bin"))
+        loader = importlib.machinery.SourceFileLoader("rmem_lifecycle_under_test", str(CLI))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        lifecycle = sys.modules["research_lifecycle"]
+        args = SimpleNamespace(slug="alpha", summary="done", note=None, apply=True, agent="codex", session="session-a")
+        real_write, real_append = lifecycle.write_exact, module.core.append_locked
+
+        def edit_after_the_copy(*arguments):
+            real_write(*arguments)
+            with self.thread.open("a", encoding="utf-8") as stream:
+                stream.write("\nLATE EDIT: E999 kept\n")
+
+        def edit_after_the_event(hub, event):
+            recorded = real_append(hub, event)
+            with self.thread.open("a", encoding="utf-8") as stream:
+                stream.write("\nLATER EDIT\n")
+            return recorded
+
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(lifecycle, "write_exact", edit_after_the_copy), \
+                    self.assertRaisesRegex(module.RmemError, "changed while it was being archived"):
+                lifecycle.cmd_rewrite(args, module.core, "archive")
+            self.assertIn("LATE EDIT", self.thread.read_text())
+            self.assertEqual(list((self.hub / "history").rglob("*.md")), [])
+            self.assertFalse([e for e in self.events() if e["kind"] == "thread_archived"])
+            with mock.patch.object(module.core, "append_locked", edit_after_the_event), \
+                    self.assertRaisesRegex(module.RmemError, "live file was left untouched"):
+                lifecycle.cmd_rewrite(args, module.core, "archive")
+        text = self.thread.read_text()
+        self.assertIn("LATE EDIT", text)
+        self.assertIn("LATER EDIT", text)
+        archived = list((self.hub / "history/threads/alpha").glob("*.md"))
+        self.assertEqual(len(archived), 1)
+        self.assertIn("LATE EDIT", archived[0].read_text())
+        self.assertNotIn("LATER EDIT", archived[0].read_text())
+        archived[0].write_text("tampered\n")
+        self.assertIn("no longer matches the SHA-256 in its event", self.call("check", ok=False).stdout)
 
     def test_reopen_after_archive_makes_the_pointer_page_visible(self):
         self.call("thread", "archive", "alpha", "--summary", "done", "--apply")

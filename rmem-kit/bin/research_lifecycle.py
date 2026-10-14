@@ -125,7 +125,7 @@ def cmd_mark(a, core, kind):
         core.append_locked(hub, event)
     if kind == "thread_sealed":
         print(f"sealed {a.slug}: `rmem status` hides it (`status --all` lists it); "
-              f"`rmem thread reopen {a.slug}` undoes this. Release your claim when you are done.")
+              f"`rmem thread reopen {a.slug}` undoes this. Release your lease if you took one.")
     else:
         print(f"reopened {a.slug} (was {state}); update its summary and next step before others rely on it")
     return 0
@@ -344,6 +344,14 @@ def cmd_rewrite(a, core, action):
         # Order: exact bytes first, then the ledger event, then the index, and the live page last.
         if not plan["reuse"]:
             write_exact(core, hub, plan["archived"], data, stat.S_IMODE(path.stat().st_mode))
+        # WHY: agents edit thread files without the hub lock, so an edit made while this ran would be lost from
+        # both the live page and the archive; compare before recording anything.
+        if read_bytes(core, path) != data:
+            if not plan["reuse"]:
+                core.safe_path(hub, plan["archived"]).unlink(missing_ok=True)
+            raise core.RmemError(f"threads/{a.slug}.md changed while it was being {'archived' if action == 'archive' else 'rolled'} (another writer edited "
+                                 "it); nothing was recorded and the thread was left as it is. Re-read it and run the "
+                                 "command again")
         event = {**who, "kind": "thread_archived" if action == "archive" else "thread_rolled",
                  "thread": a.slug, "original_path": f"threads/{a.slug}.md", "archived_path": plan["archived"],
                  "archived_sha256": plan["digest"], "archived_bytes": plan["size"]}
@@ -364,6 +372,12 @@ def cmd_rewrite(a, core, action):
                           json.dumps(plan["snapshots"], ensure_ascii=False, indent=2) + "\n")
         new_text = plan["new_text"] if action == "roll" else pointer_page(
             plan["text"], a.slug, a.summary, who, plan["archived"], plan["digest"], plan["size"], event["event_id"])
+        if read_bytes(core, path) != data:
+            redo = (f"run `rmem thread reopen {a.slug}`, then archive it again" if action == "archive"
+                    else "run the roll again")
+            raise core.RmemError(f"threads/{a.slug}.md changed after event {event['event_id']} recorded the {action}, "
+                                 f"so the live file was left untouched: {plan['archived']} holds the earlier text and "
+                                 f"the thread holds the newer edit. Re-read the thread and {redo}")
         core.atomic_write(path, new_text)
     detail = (f"rolled {a.slug}: moved {plan['moved']} block(s)" if action == "roll"
               else f"archived {a.slug}: status now hides it")
@@ -434,4 +448,31 @@ def check_problems(ctx):
                                      f"({core.display_time(changed[slug].isoformat(), ctx.config)}; limit "
                                      f"staleness.events_after_edit = {limit}). Update its results and next step, "
                                      f"or seal it with `rmem thread seal {slug} --summary ...`"))
+    return problems + archive_problems(ctx)
+
+
+def archive_problems(ctx) -> list:
+    """Archived thread copies must keep the exact bytes their archive or roll event recorded."""
+    core, seen, missing, changed = ctx.core, set(), [], []
+    for event in ctx.events:
+        relative = event.get("archived_path")
+        if event.get("kind") not in ("thread_archived", "thread_rolled") or not isinstance(relative, str) or relative in seen:
+            continue
+        seen.add(relative)
+        try:
+            path = core.safe_path(ctx.hub, relative)
+            if not path.is_file():
+                missing.append(relative)
+            elif core.file_sha256(path) != event.get("archived_sha256"):
+                changed.append(relative)
+        except (OSError, core.RmemError) as exc:
+            changed.append(f"{relative} (unreadable: {core.clipped(exc, 120)})")
+    problems = [("fail", f"archived thread copy {relative} no longer matches the SHA-256 in its event; archived "
+                         "copies are never edited, so restore the original bytes from Git history")
+                for relative in changed[:5]]
+    if len(changed) > 5:
+        problems.append(("fail", f"{len(changed)} archived thread copies changed; showing the first 5"))
+    if missing:
+        problems.append(("warn", f"{len(missing)} archived thread copy(ies) named by ledger events are missing "
+                                 f"(first: {missing[0]}); restore them from Git or from the machine that archived them"))
     return problems

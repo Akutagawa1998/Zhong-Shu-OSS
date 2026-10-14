@@ -800,7 +800,9 @@ WRITE_PURPOSES = ("log", "run", "highlight", "request")
 
 
 def thread_known(hub: Path, slug: str, events) -> bool:
-    return (safe_path(hub, "threads", f"{slug}.md").exists() or safe_path(hub, "claims", slug).exists()
+    # WHY: project-state is the protocol's own thread (highlights, shared files), so it is never a typo.
+    return (slug == "project-state" or safe_path(hub, "threads", f"{slug}.md").exists()
+            or safe_path(hub, "claims", slug).exists()
             or any(event.get("thread") == slug for event in events))
 
 
@@ -1941,7 +1943,7 @@ def cmd_link(a):
     if "`" in target:
         raise RmemError("hub paths containing backticks are not supported in instruction blocks")
     with directory_lock(project), hub_lock(hub):
-        consistency_preflight(hub)
+        consistency_preflight(hub, who=who)  # WHY: a forked conversation is refused before any file is written
         pointer = safe_path(project, ".rmem")
         agents = safe_path(project, "AGENTS.md")
         claude = safe_path(project, "CLAUDE.md")
@@ -2075,8 +2077,9 @@ def memory_path(value: str) -> bool:
 def cmd_sync(a):
     if a.embedded:
         return research_git.cmd_sync_embedded(a, core)
-    if a.per_event or a.dry_run:
-        raise RmemError("--per-event and --dry-run need --embedded (which also works when the hub is its own repository)")
+    if a.per_event or a.dry_run or a.include_untracked:
+        raise RmemError("--per-event, --dry-run and --include-untracked need --embedded (which also works when the "
+                        "hub is its own repository)")
     hub = find_hub()
     who = actor(a)
     with hub_lock(hub):
@@ -2446,6 +2449,8 @@ def build_parser():
                    help="commit only hub files into the repository that contains the hub, without touching your index or files")
     p.add_argument("--per-event", action="store_true", help="with --embedded: one commit per new ledger event, dated by the event")
     p.add_argument("--dry-run", action="store_true", help="with --embedded: show the commits without creating them")
+    p.add_argument("--include-untracked", action="store_true",
+                   help="with --embedded: also commit untracked hub files that rmem does not write, after you reviewed them")
     p.set_defaults(fn=cmd_sync)
     p = commands.add_parser("version", help="kit version, hub manifest, and locally changed kit files (read-only)")
     p.set_defaults(fn=cmd_version)
@@ -2505,7 +2510,7 @@ core = SimpleNamespace(
     provenance=provenance, source_records=source_records, kit_root=kit_root, kit_version=kit_version,
     add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub,
     load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases,
-    section_lines=section_lines, event_problem=event_problem)
+    section_lines=section_lines, event_problem=event_problem, kit_files=KIT_FILES, kit_helpers=KIT_HELPERS)
 
 
 if __name__ == "__main__":

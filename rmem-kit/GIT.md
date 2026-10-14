@@ -30,9 +30,30 @@ python3 .research-memory/bin/rmem sync --embedded -m "Hub: weekly memory" # one 
   run it again.
 - Afterwards it refreshes only the hub paths in your real index, so `git status`
   is clean for them.
-- Runtime files never go into a commit, even when an old `.gitignore` misses
-  them: `claims/`, `runs/`, `.rmem.lock`, `.rmem-lock*`, `__pycache__/` and
-  ledger backups (`ledger.jsonl.bak-*`).
+- It commits every change to a file Git already tracks, and of the untracked
+  files only those rmem writes: the kit files and `bin/rmem` with its helpers,
+  `bin/plugins/`, `STATE.md`, `MAP.md`, the ledger, `hub-config.json`,
+  `.kit-manifest.json`, `ARTIFACT_ROUTES.json`, `CONTEXT_INDEX.json`,
+  `HIGHLIGHTS_INDEX.md`, and files under `threads/`, `findings/`, `journal/`,
+  `notes/`, `lessons/`, `history/`, `records/` and `highlights/`. Any other
+  untracked file under the hub (a draft, a `.env`, a large binary) is named and
+  the sync is refused; after reviewing them, `--include-untracked` commits them
+  too, or move them out of the hub or list them in its `.gitignore`.
+- A new file whose name looks like a secret or key file, whose content looks
+  like a key, token or password, or that is larger than `storage.file_warn_mb`
+  (5 MB by default) is always refused and named, without printing its content.
+  Commit such a file yourself with `git add` if you reviewed it and it belongs
+  in Git; history keeps whatever is pushed.
+- The output names the added, modified and deleted hub files (up to 30), in the
+  dry run and in the real run.
+- Runtime and device-local files never go into a commit, even when an old
+  `.gitignore` misses them: `claims/`, `runs/`, `.rmem.lock`, `.rmem-lock*`,
+  `__pycache__/`, ledger backups (`ledger.jsonl.bak-*`), `local-roots.json`,
+  `*.tmp` files and leftovers of interrupted captures (`.capture-*`,
+  `.rmem-restore-*`, `.rmem-init-*`).
+- It holds only a shared hub lock while it reads the ledger and stages the
+  snapshot, then builds the commits after releasing it, so other sessions keep
+  writing during a long sync. Their new events go into the next sync.
 - It refuses, and tells you what to do, when `HEAD` is detached, during a merge,
   rebase, cherry-pick, revert or bisect, when Git ignores the ledger, and when you
   have staged changes under the hub path (unstage them with

@@ -22,12 +22,13 @@ rewritten. `rmem status --all` lists every thread with its state, and
 ## Commands
 
 Every write needs a session (`--session` or `RMEM_SESSION`) and the same write
-authorization as `rmem log --thread SLUG` (with the default rules, the thread's
-claim). Commands that rewrite the thread file are dry runs unless `--apply` is
-given; the dry run prints what would change and writes nothing.
+authorization as `rmem log --thread SLUG`: it is refused while another session
+holds a live lease on the thread. Commands that rewrite the thread file are dry
+runs unless `--apply` is given; the dry run prints what would change and writes
+nothing.
 
 - `rmem thread seal SLUG --summary TEXT` records `thread_sealed` with the summary
-  as its note. The file stays as it is. Release the claim afterwards.
+  as its note. The file stays as it is. Release your lease afterwards if you took one.
 - `rmem thread reopen SLUG [--note TEXT]` records `thread_reopened`. Update the
   summary and next step before others rely on the thread.
 - `rmem thread archive SLUG --summary TEXT [--apply]` keeps the whole thread in
@@ -58,6 +59,14 @@ The order of the writes is: archived copy, ledger event, `SNAPSHOTS.json`, live
 thread file. The original bytes are therefore safe before anything else changes;
 if a command stops early, fix the cause and rerun it (identical archive bytes are
 reused).
+
+Agents edit thread files directly, without the hub lock, so an archive or roll
+compares the thread with the bytes it copied twice: before it records the event
+(a change stops it, removes the new archived copy and records nothing) and just
+before it replaces the live file (a change then leaves the live file untouched;
+the event is recorded, so reopen and archive again, or roll again). An edit
+made while the command ran is therefore never lost. `rmem check` fails when an
+archived copy no longer matches the SHA-256 in its event.
 
 ## `history/threads/SNAPSHOTS.json`
 
