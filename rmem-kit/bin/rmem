@@ -36,9 +36,10 @@ from research_records import (catalog_view, coverage_view, load_record_file,
 import research_highlights as highlights
 from research_consistency import claim_issues, ownership_history
 import rmem_config
+import research_queries as queries
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
-FEATURE_MODULES = []
+FEATURE_MODULES = [queries]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -970,14 +971,17 @@ def cmd_status(a):
             out.add(f"[thread list truncated: {len(listed)} total; select --thread]")
         if len(listed) < len(threads):
             out.add(f"[{len(threads) - len(listed)} thread(s) hidden by lifecycle state; --thread SLUG still shows one]")
-        recent, unfinished = deque(maxlen=a.n), {}
+        recent, unfinished, locks, appended = deque(maxlen=a.n), {}, 0, 0
         for event in events:
             if event["kind"] == "run_started" and event.get("run_id"):
                 unfinished[event["run_id"]] = event
             elif event["kind"] == "run":
                 unfinished.pop(event.get("run_id"), None)
+            elif a.n and event["kind"] in queries.LOCK_KINDS and not a.include_locks:
+                locks += 1
             elif a.n:
-                recent.append(event)
+                recent.append((event, locks))
+                appended += 1
         if unfinished:
             out.add("\n## Unfinished attempts (completion unknown; verify the process/job)")
             for event in list(unfinished.values())[-10:]:
@@ -985,8 +989,10 @@ def cmd_status(a):
                                         for name in ("id", "thread", "run_id", "log")))
             if len(unfinished) > 10:
                 out.add(f"[showing 10 of {len(unfinished)} unfinished attempts]")
-        out.add(f"\n## Last {len(recent)} ledger events")
-        for event in recent:
+        hidden = locks - recent[0][1] if appended > len(recent) else locks
+        out.add(f"\n## Last {len(recent)} ledger events" + (
+            f" ({hidden} claim/release events hidden; `rmem recent --include-locks` shows them)" if hidden else ""))
+        for event, _ in recent:
             out.add("- " + fmt_event(event, config))
         if a.thread:
             thread = safe_path(hub, "threads", f"{a.thread}.md")
@@ -1007,20 +1013,35 @@ def call_thread_visible(ctx, slug: str) -> bool:
 def cmd_recent(a):
     hub = find_hub()
     config = load_config(hub)
-    recent = deque(maxlen=a.n)
-    if a.n:
-        with hub_lock(hub, shared=True, readonly_ok=True):
-            for event in events_locked(hub):
-                if a.kind and event["kind"] != a.kind:
-                    continue
-                if a.thread and event.get("thread") != a.thread:
-                    continue
-                if a.grep and not a.grep.search(json.dumps(event, ensure_ascii=False)):
-                    continue
-                recent.append(event)
-    out = Output(config["caps"]["output_max_chars"])
-    for event in recent:
-        out.add(fmt_event(event, config))
+    n, notice = queries.clamp(a.n, "events")
+    if not n:
+        return 0
+    since = parse_user_time(a.since, config) if a.since else None
+    until = parse_user_time(a.until, config) if a.until else None
+    if since and until and since > until:
+        raise RmemError("--since must not be after --until")
+    mine = None
+    if a.other_sessions:
+        if a.session_filter:
+            raise RmemError("--session after `recent` selects one session's events and --other-sessions hides your "
+                            "own; use one. Give your identity before the command: rmem --session S recent --other-sessions")
+        mine = reader_identity(a).get("session")
+        if not mine:
+            raise RmemError("--other-sessions needs your session: set RMEM_SESSION or put --session before the "
+                            "command (rmem --session S recent --other-sessions)")
+    rule = queries.Selection(kinds=a.kind, thread=a.thread, session=a.session_filter, exclude_session=mine,
+                             grep=a.grep, since=since, until=until,
+                             first=None if a.after_seq is None else a.after_seq + 1, include_locks=a.include_locks)
+    forward = a.after_seq is not None
+    with hub_lock(hub, shared=True, readonly_ok=True):
+        selection = queries.select_recent(events_locked(hub), rule, n, forward)
+    cap = config["caps"]["output_max_chars"]
+    # WHY: fit whole lines and keep the notes; the far end of the window is dropped first.
+    lines = queries.recent_lines(selection, lambda event: fmt_event(event, config), max(cap - 800, cap // 2),
+                                 forward, a.after_seq, notice)
+    out = Output(cap)
+    for line in lines:
+        out.add(line)
     out.emit()
     return 0
 
@@ -1034,8 +1055,11 @@ def record_view(function, *args):
 
 def cmd_catalog(a):
     hub = find_hub()
+    a.n, notice = queries.clamp(a.n, "rows")
     with hub_lock(hub, shared=True, readonly_ok=True):
         view = record_view(catalog_view, hub, list(events_locked(hub)), a)
+    if notice:
+        view["notice"] = notice
     # Views own their budgets; Output would truncate JSON mid-value.
     print(json.dumps(view, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
@@ -1043,8 +1067,23 @@ def cmd_catalog(a):
 
 def cmd_show(a):
     hub = find_hub()
+    if a.body and a.field not in (None, "body"):
+        raise RmemError("--body is short for --field body; give one field")
+    field = "body" if a.body else a.field
+    if field is None and (a.page is not None or a.page_size is not None or a.format == "text"):
+        raise RmemError("--page, --page-size and --format text read one field; add --field NAME "
+                        "(for example --field note, --field body or --field research)")
+    if field is not None and a.section is not None:
+        raise RmemError("--section and --field choose different views; give one of them")
     with hub_lock(hub, shared=True, readonly_ok=True):
-        view = record_view(show_view, hub, list(events_locked(hub)), a.identifier, a.section)
+        events = list(events_locked(hub))
+        if field is None:
+            view = record_view(show_view, hub, events, a.identifier, a.section or "all")
+        else:
+            view = record_view(queries.field_view, hub, events, a.identifier, field, a.page or 1, a.page_size)
+    if field is not None and a.format == "text":
+        sys.stdout.write(queries.field_text_output(view))
+        return 0
     print(json.dumps(view, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
 
@@ -1091,17 +1130,33 @@ def run_git(path: Path, *args, check: bool = True):
     return result
 
 
-def provenance(path: Path) -> dict:
+def provenance(path: Path, hub: Path = None) -> dict:
+    """Git state of the checkout at path. A hub inside that checkout is left out of dirty and the
+    status hash, so memory writes do not mark the code as changed."""
     if shutil.which("git") is None:
         return {"git": False, "git_error": "git executable unavailable", "captured_at": now()}
     root = run_git(path, "rev-parse", "--show-toplevel", check=False)
     if root.returncode:
         return {"git": False, "captured_at": now()}
+    repository = root.stdout.strip()
     head = run_git(path, "rev-parse", "--verify", "HEAD", check=False)
-    status_text = run_git(path, "status", "--porcelain=v1", "--untracked-files=all").stdout
-    return {"git": True, "repository": root.stdout.strip(), "commit": head.stdout.strip() or None,
-            "dirty": bool(status_text), "status_sha256": hashlib.sha256(status_text.encode()).hexdigest(),
-            "captured_at": now()}
+    arguments, excluded = ["status", "--porcelain=v1", "--untracked-files=all"], None
+    if hub is not None:
+        try:
+            excluded = Path(hub).resolve().relative_to(Path(repository).resolve()).as_posix()
+        except ValueError:
+            excluded = None  # the hub lives outside this checkout
+        if excluded and excluded != ".":
+            arguments += ["--", ":/", f":(top,exclude,literal){excluded}"]
+        else:
+            excluded = None
+    status_text = run_git(path, *arguments).stdout
+    result = {"git": True, "repository": repository, "commit": head.stdout.strip() or None,
+              "dirty": bool(status_text), "status_sha256": hashlib.sha256(status_text.encode()).hexdigest(),
+              "captured_at": now()}
+    if excluded:
+        result["dirty_excludes"] = [excluded]
+    return result
 
 
 def source_records(paths) -> list:
@@ -1160,9 +1215,11 @@ def parse_metrics(values) -> dict:
 
 
 def import_fingerprint(event: dict) -> str:
+    # Fields added in 0.4.0 are absent from older imports, so their fingerprints are unchanged.
     fields = ("kind", "id", "thread", "status", "hyp", "metrics", "commit", "where", "note",
               "sources", "source_namespace", "source_id", "job_id", "scheduler", "artifacts", "evidence_level",
-              "event_time", "supersedes", "evidence_host", "research")
+              "event_time", "supersedes", "evidence_host", "research",
+              "body_sha256", "cmd", "cmd_sha256", "code_ref", "workdir", "fields")
     payload = {key: event[key] for key in fields if event.get(key) is not None}
     if "sources" in payload:
         # Locations belong to the preserved receipt, not evidence identity: a
@@ -1175,16 +1232,23 @@ def import_fingerprint(event: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def build_log_event(a, who: dict) -> dict:
-    """Validate the arguments and assemble the event; no hub lock, no ledger access."""
-    if a.record and not a.thread:
+def build_log_event(a, who: dict, config=None, hub=None) -> dict:
+    """Validate the arguments and assemble the event; no hub lock, no ledger access.
+    Returns a queries.Draft: note and command texts for notes/ ride along until the locked commit."""
+    get = lambda name: getattr(a, name, None)  # capture shares this path with fewer options
+    max_chars = (config or rmem_config.defaults())["notes"]["body_max_chars"]
+    if get("note") is not None:
+        record_view(queries.check_summary, a.note)
+    if get("record") and not get("thread"):
         raise RmemError("--record requires --thread and that session's claim")
-    source_paths = list(a.source or [])
-    if a.record:
+    body = record_view(queries.read_text_input, a.note_file, "--note-file", max_chars) if get("note_file") else None
+    extra, texts = record_view(queries.provenance_fields, a, max_chars)
+    source_paths = list(get("source") or [])
+    if get("record"):
         source_paths.append(a.record)
     sources = source_records(source_paths)
     research = None
-    if a.record:
+    if get("record"):
         research = record_view(load_record_file, Path(a.record).expanduser())
         refreshed = source_records([a.record])[0]
         original = next(source for source in sources if source["path"] == refreshed["path"])
@@ -1193,14 +1257,19 @@ def build_log_event(a, who: dict) -> dict:
         if a.id is not None and a.id != research["experiment_id"]:
             raise RmemError("--id must match the record's experiment_id")
         a.id = research["experiment_id"]
-    event = {**who, "kind": a.kind, **extra_metadata(a)}
+    kind = get("kind") or "exp"
+    event = {**who, "kind": kind, **extra_metadata(a)}
     if research is not None:
         event["research"] = research
     for name in ("id", "thread", "status", "hyp", "commit", "where", "note", "supersedes"):
-        value = getattr(a, name)
+        value = get(name)
         if value is not None:
             event[name] = one_line(value, name)
-    if a.event_time:
+    if body is not None:
+        event.setdefault("note", queries.summary_from(body))
+        extra.update(queries.stored_fields("body", body))
+        texts["body"] = body
+    if get("event_time"):
         try:
             timestamp = dt.datetime.fromisoformat(a.event_time.replace("Z", "+00:00"))
         except ValueError as exc:
@@ -1208,49 +1277,107 @@ def build_log_event(a, who: dict) -> dict:
         if timestamp.tzinfo is None:
             raise RmemError("--event-time must include a timezone")
         event["event_time"] = timestamp.isoformat()
-    metrics = parse_metrics(a.metric)
+    metrics = parse_metrics(get("metric"))
     if metrics:
         event["metrics"] = metrics
     if sources:
         event["sources"] = sources
-    if a.kind == "import":
-        if not a.source_namespace or not a.source_id or not sources:
+    event.update(extra)
+    if kind == "import":
+        if not get("source_namespace") or not get("source_id") or not sources:
             raise RmemError("imports require --source-namespace, --source-id and at least one --source local file")
         event.update(source_namespace=one_line(a.source_namespace, "source namespace", 200),
                      source_id=one_line(a.source_id, "source ID", 500))
         event["import_fingerprint"] = import_fingerprint(event)
-    elif a.source_namespace or a.source_id:
+    elif get("source_namespace") or get("source_id"):
         raise RmemError("--source-namespace and --source-id are only used with --kind import")
-    elif not a.commit:
-        code = provenance(Path.cwd())
+    elif not get("commit") and get("no_provenance"):
+        event["provenance"] = {"git": False, "skipped": True, "captured_at": now()}
+    elif not get("commit"):
+        code = provenance(Path.cwd(), hub)
         event["provenance"] = code
-        if code.get("commit"):
+        # WHY: with --code-ref the commit describes the code that ran elsewhere, not this checkout.
+        if code.get("commit") and "commit" not in event and not event.get("code_ref"):
             event.update(commit=code["commit"], dirty=code["dirty"])
-    return event
+    draft = queries.Draft(event, texts)
+    preflight_event(draft)
+    return draft
+
+
+def preflight_event(event: dict) -> None:
+    """Run append_locked's checks before any lock, so a refused write leaves nothing behind."""
+    host = socket.gethostname()
+    probe = {"ts": now(), "host": host, **event, "event_id": "0" * 32, "sequence": 1,
+             "recorded_host": host, "cwd": str(Path.cwd())}
+    problem = event_problem(probe)
+    if problem:
+        raise RmemError(problem)
+    # WHY: leave room for fields that append_locked or identity tracking add later.
+    if len(json.dumps(probe, ensure_ascii=False, allow_nan=False)) + 512 > EVENT_MAX_CHARS - 1:
+        raise RmemError(f"event would exceed {EVENT_MAX_CHARS - 1:,} characters; move long text to --note-file "
+                        "and cite large evidence with --source or --artifact")
+
+
+def commit_log_event(hub: Path, who: dict, event: dict, a):
+    """The locked half of log and capture: ownership, import deduplication, note files, append.
+    Returns the appended event, or None for an import that is already in the ledger."""
+    with hub_lock(hub):
+        consistency_preflight(hub)
+        if a.thread:
+            authorize_thread_write(hub, a.thread, who, "log")
+        if event["kind"] == "import":
+            key = (event["source_namespace"], event["source_id"])
+            for previous in events_locked(hub):
+                if previous["kind"] == "CORRUPT":
+                    raise RmemError("repair the corrupt ledger before importing; deduplication cannot be guaranteed")
+                if (previous.get("source_namespace"), previous.get("source_id")) == key:
+                    if import_fingerprint(previous) == event["import_fingerprint"]:
+                        print(f"already imported: {key[0]}/{key[1]}")
+                        return None
+                    raise RmemError("conflicting evidence or content for this source namespace/ID; inspect the existing import")
+        created = record_view(queries.store_bodies, hub, event)
+        try:
+            return append_locked(hub, event)
+        except BaseException:
+            queries.remove_created(created)
+            raise
+
+
+def logged_output(label: str, event: dict, config: dict) -> None:
+    out = Output(config["caps"]["output_max_chars"])
+    out.add(f"{label}: " + fmt_event(event, config))
+    for prefix, name in (("body", "note body"), ("cmd", "command text")):
+        if event.get(f"{prefix}_path"):
+            out.add(f"{name}: {event[prefix + '_path']} ({event[prefix + '_chars']:,} characters); "
+                    f"read it with rmem show {event['event_id']} --field {prefix}")
+    hint = queries.provenance_hint(event)
+    if hint:
+        out.add("hint: " + hint)
+    out.emit()
 
 
 def cmd_log(a):
     hub = find_hub()
     who = actor(a, required=bool(a.thread))
     config = load_config(hub)
-    event = build_log_event(a, who)
-    with hub_lock(hub):
-        consistency_preflight(hub)
-        if a.thread:
-            authorize_thread_write(hub, a.thread, who, "log")
-        if a.kind == "import":
-            for previous in events_locked(hub):
-                if previous["kind"] == "CORRUPT":
-                    raise RmemError("repair the corrupt ledger before importing; deduplication cannot be guaranteed")
-                if (previous.get("source_namespace"), previous.get("source_id")) == (a.source_namespace, a.source_id):
-                    if import_fingerprint(previous) == event["import_fingerprint"]:
-                        print(f"already imported: {a.source_namespace}/{a.source_id}")
-                        return 0
-                    raise RmemError("conflicting evidence or content for this source namespace/ID; inspect the existing import")
-        event = append_locked(hub, event)
-    out = Output(config["caps"]["output_max_chars"])
-    out.add("logged: " + fmt_event(event, config))
-    out.emit()
+    event = commit_log_event(hub, who, build_log_event(a, who, config, hub), a)
+    if event is not None:
+        logged_output("logged", event, config)
+    return 0
+
+
+def cmd_capture(a):
+    """Record a command that was already submitted elsewhere (ssh, sbatch); nothing is executed."""
+    hub = find_hub()
+    who = actor(a, required=True)
+    config = load_config(hub)
+    submitted = a.submitted[1:] if a.submitted and a.submitted[0] == "--" else a.submitted
+    if sum(map(bool, (submitted, a.cmd is not None, a.cmd_file))) != 1:
+        raise RmemError("give the submitted command exactly once: after -- (rmem capture --id E1 --thread T "
+                        "--host H -- sbatch run.sh), with --cmd TEXT, or with --cmd-file PATH")
+    a.argv, a.captured = submitted, True
+    event = commit_log_event(hub, who, build_log_event(a, who, config, hub), a)
+    logged_output("captured (not executed)", event, config)
     return 0
 
 
@@ -1277,7 +1404,7 @@ def cmd_run(a):
     if not command:
         raise RmemError("usage: rmem run --id E001 --thread SLUG -- COMMAND ...")
     metadata = extra_metadata(a, "observed")
-    code = provenance(Path.cwd())  # The experiment must retain its starting revision.
+    code = provenance(Path.cwd(), hub)  # The experiment must retain its starting revision.
     run_id = uuid.uuid4().hex
     relative_log = f"runs/{a.id}/{run_id}.log"
     common = {**who, **metadata, "id": a.id, "thread": a.thread, "run_id": run_id,
@@ -1611,7 +1738,8 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
              ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
-               "research_consistency.py", "context_reader.py", "rmem_config.py")
+               "research_consistency.py", "context_reader.py", "rmem_config.py",
+               "research_queries.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
                 (None, "__pycache__/"))
@@ -1676,7 +1804,7 @@ def cmd_init(a):
 def memory_path(value: str) -> bool:
     path = Path(value)
     return (value in ("STATE.md", "MAP.md", "ledger.jsonl") or
-            len(path.parts) >= 2 and path.parts[0] in ("threads", "findings", "journal")
+            len(path.parts) >= 2 and path.parts[0] in ("threads", "findings", "journal", "notes")
             and (path.suffix == ".md" or path.name == ".gitkeep"))
 
 
@@ -1694,7 +1822,7 @@ def cmd_sync(a):
             raise RmemError("unrelated staged files would be committed: " + clipped(", ".join(unrelated), 1000))
         paths = {name for name in run_git(hub, "ls-files", "-z").stdout.split("\0") if name and memory_path(name)}
         paths.update(name for name in ("STATE.md", "MAP.md", "ledger.jsonl") if safe_path(hub, name).exists())
-        for directory in ("threads", "findings", "journal"):
+        for directory in ("threads", "findings", "journal", "notes"):
             for path in safe_path(hub, directory).rglob("*"):
                 relative = str(path.relative_to(hub))
                 if path.is_symlink():
@@ -1909,22 +2037,38 @@ def build_parser():
     p = commands.add_parser("status", help="bounded current state, ownership, and recent events")
     p.add_argument("-n", type=count, default=8)
     p.add_argument("--thread", type=identifier)
+    p.add_argument("--include-locks", action="store_true", help="also list claim/release events")
     p.set_defaults(fn=cmd_status)
-    p = commands.add_parser("recent", help="bounded, streaming ledger query")
-    p.add_argument("-n", type=count, default=20)
-    p.add_argument("--kind")
+    p = commands.add_parser("recent", help="bounded ledger query; claim/release events are hidden unless --include-locks")
+    p.add_argument("-n", type=queries.limit, default=20, help=f"events to show (at most {queries.QUERY_MAX})")
+    p.add_argument("--kind", type=queries.kind_list, help="one kind or a comma-separated list, such as exp,finding")
     p.add_argument("--thread", type=identifier)
-    p.add_argument("--grep", type=regex)
+    p.add_argument("--grep", type=regex, help="regular expression matched against the whole event JSON")
+    p.add_argument("--since", help="ingested at or after: local time (2026-10-14 09:00), ISO 8601 with offset, or an age such as 6h or 3d")
+    p.add_argument("--until", help="ingested at or before (same formats as --since)")
+    p.add_argument("--after-seq", type=queries.sequence, help="events after this sequence number, oldest first, to page forward")
+    p.add_argument("--session", dest="session_filter", metavar="SESSION",
+                   help="only this session's events (here a filter: give your own identity before the command)")
+    p.add_argument("--other-sessions", action="store_true", help="hide your own session's events")
+    p.add_argument("--include-locks", action="store_true", help="also show claim/release events")
     p.set_defaults(fn=cmd_recent)
     p = commands.add_parser("catalog", help="bounded research-record index; literal query, no whole-repository search")
-    p.add_argument("-n", type=count, default=10)
-    p.add_argument("--query", help="literal case-insensitive text query")
+    p.add_argument("-n", type=queries.limit, default=10, help=f"rows to show (at most {queries.QUERY_MAX})")
+    p.add_argument("--query", action="append", help="literal case-insensitive text; repeat for alternatives (OR)")
+    p.add_argument("--regex", type=regex, help="regular expression; combined with --query as an alternative (OR)")
     p.add_argument("--thread", type=identifier)
     p.add_argument("--updates", action="store_true", help="show individual updates instead of latest per experiment")
     p.set_defaults(fn=cmd_catalog)
     p = commands.add_parser("show", help="bounded research record and exact evidence pointers")
     p.add_argument("identifier", help="exact experiment ID, event UUID, or unambiguous historical import source ID")
-    p.add_argument("--section", choices=("all", "record", "sources", "history"), default="all")
+    p.add_argument("--section", choices=("all", "record", "sources", "history"), help="default: all")
+    p.add_argument("--field", help="read one field completely in pages: note, body, cmd, research, sources, "
+                   "metrics, a dotted path such as research.recipe, or event for the whole event")
+    p.add_argument("--body", action="store_true", help="short for --field body (the --note-file text)")
+    p.add_argument("--page", type=queries.page_number, help="page of the field to show (default 1)")
+    p.add_argument("--page-size", type=queries.page_number,
+                   help=f"characters per page ({queries.PAGE_MIN} to {queries.PAGE_MAX}; default {queries.PAGE_DEFAULT})")
+    p.add_argument("--format", choices=("json", "text"), default="json", help="text prints the page as plain text")
     p.set_defaults(fn=cmd_show)
     p = commands.add_parser("highlight", help="immutable milestone/version/finding/correction snapshots")
     highlight_commands = p.add_subparsers(dest="highlight_command", required=True)
@@ -1957,11 +2101,13 @@ def build_parser():
     p.add_argument("--id", type=identifier)
     p.add_argument("--thread", type=identifier)
     p.add_argument("--hyp")
-    p.add_argument("--status", choices=("planned", "running", "keep", "discard", "crash", "inconclusive", "cancelled"))
+    p.add_argument("--status", type=queries.status_value, metavar="STATUS",
+                   help="planned, running, keep, discard, crash, inconclusive or cancelled")
     p.add_argument("--metric", action="append")
     p.add_argument("--commit", help="explicit source-code revision; historical imports never infer one")
     p.add_argument("--where")
-    p.add_argument("--note")
+    p.add_argument("--note", help="one-line summary (at most 1,000 characters); longer text goes in --note-file")
+    queries.add_provenance_options(p)
     p.add_argument("--source", action="append", help="local evidence file to hash; repeatable")
     p.add_argument("--record", help="validated structured research record JSON; requires a thread claim")
     p.add_argument("--source-id")
@@ -1982,6 +2128,16 @@ def build_parser():
     add_metadata(p)
     p.add_argument("cmd", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_run)
+    p = commands.add_parser("capture", help="record an already submitted remote command (ssh, sbatch) without running it")
+    p.add_argument("--id", required=True, type=identifier)
+    p.add_argument("--thread", required=True, type=identifier)
+    p.add_argument("--status", type=queries.status_value, default="running", metavar="STATUS",
+                   help="default running; planned, running, keep, discard, crash, inconclusive or cancelled")
+    p.add_argument("--note", help="one-line summary; longer text goes in --note-file")
+    queries.add_provenance_options(p)
+    add_metadata(p)
+    p.add_argument("submitted", nargs=argparse.REMAINDER, help="the command as submitted, after --")
+    p.set_defaults(fn=cmd_capture, kind="exp")
     p = commands.add_parser("check", help="check caps, claim metadata, and ledger integrity")
     p.add_argument("--records", action="store_true", help="only ledger/record integrity and structured-record coverage")
     p.add_argument("--require-records-since", type=zoned_timestamp,

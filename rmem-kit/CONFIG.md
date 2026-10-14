@@ -93,6 +93,21 @@ are described by the feature that uses them.
 The `requests`, `staleness`, `git` and `storage` groups are reserved for the
 features that read them; until such a feature is installed they only validate.
 
+## `notes` — note bodies and command texts
+
+`rmem log --note-file` and `--cmd-file` (also long `--cmd` text and long
+captured commands) store their text under `notes/<yyyy-mm>/` in the hub, named
+by the SHA-256 of the text; the ledger keeps the path, the hash and the length.
+See [RECORDS.md](RECORDS.md#note-bodies-and-command-text).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `notes.body_max_chars` | 200000 | characters allowed in one note body or command text (1,000 to 1,000,000) |
+
+Note files are tracked by Git like threads, so a lower limit keeps the
+repository small. `--note` itself stays a one-line summary of at most 1,000
+characters.
+
 ## Adding settings for a feature or plugin
 
 A feature module or plugin declares its own key group at import time:
