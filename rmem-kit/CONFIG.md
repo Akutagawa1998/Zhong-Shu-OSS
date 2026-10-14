@@ -112,7 +112,11 @@ the budget modest.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `git.uncommitted_warn_hours` | 24 | hours of uncommitted memory changes before a warning (greater than 0) |
+| `git.uncommitted_warn_hours` | 24 | hours a ledger event may stay uncommitted to Git before `rmem check` and `rmem status` warn (greater than 0) |
+
+The Git integration (`bin/research_git.py`, see [GIT.md](GIT.md)) reads this key.
+"Uncommitted" is derived from the number of event lines in the ledger at `HEAD`;
+nothing is stored. A hub whose ledger Git ignores gets no warning.
 
 ## `storage`
 
@@ -121,8 +125,8 @@ the budget modest.
 | `storage.hub_warn_mb` | 200 | hub size, in megabytes, that triggers a warning (greater than 0) |
 | `storage.file_warn_mb` | 5 | single-file size, in megabytes, that triggers a warning (greater than 0) |
 
-The `staleness`, `git` and `storage` groups are reserved for the features that
-read them; until such a feature is installed they only validate.
+The `staleness` and `storage` groups are reserved for the features that read
+them; until such a feature is installed they only validate.
 
 ## `notes` — note bodies and command texts
 

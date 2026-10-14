@@ -40,10 +40,11 @@ import research_handoff as handoff
 import research_identity as identity
 import rmem_config
 import research_queries as queries
+import research_git
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
 # WHY: handoff comes first so requests addressed to the caller lead the module lines in status.
-FEATURE_MODULES = [handoff, identity, queries]
+FEATURE_MODULES = [handoff, identity, queries, research_git]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -641,7 +642,7 @@ def events_locked(hub: Path):
             event = json.loads(line) if not truncated else None
             problem = "event exceeds size limit" if truncated else event_problem(event)
         except (json.JSONDecodeError, RecursionError):
-            event, problem = None, "invalid JSON"
+            event, problem = None, research_git.marker_problem(line) or "invalid JSON"
         if problem:
             yield {"ts": "?", "kind": "CORRUPT", "note": f"line {number}: {problem}"}
         else:
@@ -876,7 +877,7 @@ def consistency_preflight(hub: Path, recovery=False, events=None, who=None):
     identities = set()
     for event in events:
         if event["kind"] == "CORRUPT":
-            raise RmemError("ledger is corrupt; run check and recover history before mutation")
+            raise RmemError(f"ledger is corrupt ({clipped(event['note'], 300)}); run check and recover history before mutation")
         if event.get("event_id"):
             if event["event_id"] in identities:
                 raise RmemError("duplicate ledger event_id; run check before mutation")
@@ -1294,19 +1295,36 @@ def cmd_show(a):
 def cmd_highlight(a):
     hub = find_hub()
     creating = a.highlight_command == "create"
+    writing = creating or (a.highlight_command == "index" and a.write)
     who = actor(a, required=creating)
     # Restore writes a review copy elsewhere, so it keeps requiring the real shared lock.
-    with hub_lock(hub, shared=not creating, readonly_ok=a.highlight_command in ("list", "show", "verify")):
+    with hub_lock(hub, shared=not writing, readonly_ok=a.highlight_command in ("list", "show", "verify", "index") and not writing):
         events = list(events_locked(hub))
         if creating:
             authorize_thread_write(hub, "project-state", who, "highlight")
-            receipt = highlights.freeze(hub, a.spec, who, events)
+            receipt = highlights.freeze(hub, a.spec, who, events, freeze_ledger=a.freeze_ledger)
             event = append_locked(hub, {**who, "kind": "highlight_created", "thread": "project-state",
                                        "id": receipt["id"], "manifest_sha256": receipt["manifest_sha256"],
                                        "highlight_path": receipt["highlight_path"], "occurred_at": receipt["occurred_at"],
                                        "captured_at": receipt["captured_at"], "note": receipt["summary"]})
             result = {**receipt, "event_id": event["event_id"], "sequence": event["sequence"],
                       "limits": "Snapshot recorded; evidence status is preserved, not upgraded to scientific acceptance."}
+            index = safe_path(hub, highlights.INDEX_NAME)
+            if index.is_file():
+                try:  # WHY: an index that exists is kept current; a failure never undoes the recorded highlight.
+                    atomic_write(index, highlights.index_text(hub, list(events_locked(hub))))
+                    result["index"] = f"{highlights.INDEX_NAME} updated"
+                except (ValueError, OSError) as exc:
+                    result["index"] = f"{highlights.INDEX_NAME} not updated: {clipped(exc, 300)}"
+        elif a.highlight_command == "index":
+            text = highlights.index_text(hub, events)
+            if a.write:
+                atomic_write(safe_path(hub, highlights.INDEX_NAME), text)
+                print(f"wrote {highlights.INDEX_NAME} ({text.count(chr(10))} lines); commit it with the hub")
+            else:
+                sys.stdout.write(text)
+                print(f"\n(dry run: `rmem highlight index --write` saves this as {highlights.INDEX_NAME})")
+            return 0
         elif a.highlight_command == "list":
             if a.since and a.until and a.since > a.until:
                 raise RmemError("--since must not be after --until")
@@ -1317,8 +1335,13 @@ def cmd_highlight(a):
             manifest = highlights.verify(hub, a.identifier, events)
             result = highlights.show_view(manifest, highlights.inventory(hub, events)) if a.highlight_command == "show" else {
                 "highlight_id": a.identifier, "verified": True, "file_count": len(manifest["files"]),
+                "ledger_storage": highlights.ledger_storage(manifest),
                 "history_verification": manifest.get("history_verification"),
                 "limits": "Frozen local bytes and anchor verified; inspect history_verification for the live-history relation. No remote availability or scientific acceptance implied."}
+            if a.highlight_command == "verify":
+                ignored = highlights.ignored_snapshot_files(hub, [a.identifier]).get(a.identifier)
+                if ignored:
+                    result["warnings"] = [highlights.ignored_warning(a.identifier, ignored)]
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
 
@@ -1895,8 +1918,10 @@ def cmd_link(a):
     if not project.is_dir():
         raise RmemError(f"project is not a directory: {project}")
     relative = os.path.relpath(hub, project)
-    one_line(relative, "hub path", 4096)
-    if "`" in relative:
+    # WHY: --canonical stores this device's absolute path, so every checkout and worktree reaches one hub.
+    target = str(hub) if a.canonical else relative
+    one_line(target, "hub path", 4096)
+    if "`" in target:
         raise RmemError("hub paths containing backticks are not supported in instruction blocks")
     with directory_lock(project), hub_lock(hub):
         consistency_preflight(hub)
@@ -1909,10 +1934,16 @@ def cmd_link(a):
         ctext = claude.read_text(encoding="utf-8") if claude.exists() else ""
         span = marker_span(text, "AGENTS.md")
         marker_span(ctext, "CLAUDE.md")
-        executable = shlex.quote(str(Path(relative) / "bin" / "rmem"))
-        block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n"
-                 f"The memory hub is `{relative}`, relative to this project directory.\n"
-                 f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n"
+        if a.canonical:
+            executable = '"$(cat .rmem)/bin/rmem"'
+            where = ("The canonical memory hub is the absolute path stored in `.rmem` "
+                     "(one per checkout and device, not tracked by Git).\n"
+                     f"From this directory, run `{executable} status`, then read `AGENTS.md` in that hub.\n")
+        else:
+            executable = shlex.quote(str(Path(relative) / "bin" / "rmem"))
+            where = (f"The memory hub is `{relative}`, relative to this project directory.\n"
+                     f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n")
+        block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n{where}"
                  f"After a compaction, a resume or a fork, run `{executable} resume` before anything else.\n"
                  "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
                  "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
@@ -1925,13 +1956,18 @@ def cmd_link(a):
         if not re.search(r"(?m)^\s*@AGENTS\.md\s*$", ctext):
             ctext = append_block(ctext, "@AGENTS.md\n\nRead AGENTS.md in this directory for the shared memory protocol.\n")
         # Validate all three files before the first write. Each replacement is atomic.
-        for path, value in ((agents, updated), (claude, ctext), (pointer, relative + "\n")):
+        for path, value in ((agents, updated), (claude, ctext), (pointer, target + "\n")):
             if path.exists() and not path.is_file():
                 raise RmemError(f"expected a regular file: {path}")
-        for path, value in ((agents, updated), (claude, ctext), (pointer, relative + "\n")):
+        for path, value in ((agents, updated), (claude, ctext), (pointer, target + "\n")):
             atomic_write(path, value)
-        append_locked(hub, {**who, "kind": "link", "where": str(project), "replaced": a.replace})
-    print(f"linked {project} → {relative}; record the location in MAP.md")
+        notes = research_git.exclude_pointer(pointer) if a.canonical else []
+        append_locked(hub, {**who, "kind": "link", "where": str(project), "replaced": a.replace,
+                            **({"canonical": True} if a.canonical else {})})
+    print(f"linked {project} → {target}{' (absolute pointer for this checkout and device)' if a.canonical else ''}; "
+          "record the location in MAP.md")
+    for note in notes:
+        print(note)
     return 0
 
 
@@ -1940,13 +1976,13 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "findings/README.md", "RECORDS.md", "RECORD_TEMPLATE.json", "HIGHLIGHTS.md",
              "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", "INDEXED_READING.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
-             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md")
+             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md", "GIT.md")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
                "research_consistency.py", "context_reader.py", "rmem_config.py",
-               "research_queries.py", "research_identity.py", "research_handoff.py")
+               "research_queries.py", "research_identity.py", "research_handoff.py", "research_git.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
-                (None, "__pycache__/"))
+                (None, "__pycache__/"), (None, "/ledger.jsonl.bak-*"))
 
 
 def ignore_rules(text: str) -> str:
@@ -2017,13 +2053,21 @@ def memory_path(value: str) -> bool:
 
 
 def cmd_sync(a):
+    if a.embedded:
+        return research_git.cmd_sync_embedded(a, core)
+    if a.per_event or a.dry_run:
+        raise RmemError("--per-event and --dry-run need --embedded (which also works when the hub is its own repository)")
     hub = find_hub()
     who = actor(a)
     with hub_lock(hub):
         consistency_preflight(hub)
         root = run_git(hub, "rev-parse", "--show-toplevel", check=False)
-        if root.returncode or Path(root.stdout.strip()).resolve() != hub:
-            raise RmemError("hub must be its own Git repository; initialize it explicitly first")
+        if root.returncode:
+            raise RmemError("the hub is not in a Git repository; run `git init` in the hub for a memory-only "
+                            "repository, or keep it inside your project repository and use `rmem sync --embedded`")
+        if Path(root.stdout.strip()).resolve() != hub:
+            raise RmemError(f"the hub is inside the Git repository {root.stdout.strip()}, not its own repository; "
+                            "`rmem sync --embedded [--per-event]` commits only the hub files there (see GIT.md)")
         staged = run_git(hub, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
         unrelated = [name for name in staged if name and not memory_path(name)]
         if unrelated:
@@ -2283,6 +2327,11 @@ def build_parser():
     p.rmem_choices = highlight_commands.choices
     h = highlight_commands.add_parser("create", help="copy selected small repository files; refused while another session holds a live project-state lease")
     h.add_argument("spec", help="JSON specification following HIGHLIGHT_TEMPLATE.json")
+    h.add_argument("--freeze-ledger", action="store_true",
+                   help="also copy the whole ledger prefix (0.3 format, at most 16 MiB) instead of line digests")
+    h.set_defaults(fn=cmd_highlight)
+    h = highlight_commands.add_parser("index", help=f"print (or --write) {highlights.INDEX_NAME}, newest first")
+    h.add_argument("--write", action="store_true", help=f"save {highlights.INDEX_NAME} in the hub")
     h.set_defaults(fn=cmd_highlight)
     h = highlight_commands.add_parser("list", help="bounded time or literal-text lookup")
     h.add_argument("-n", type=count, default=10)
@@ -2362,9 +2411,15 @@ def build_parser():
     p = commands.add_parser("link", help="atomically link a project while preserving its existing instructions")
     p.add_argument("project_dir")
     p.add_argument("--replace", action="store_true", help="explicitly replace a pointer to a different hub")
+    p.add_argument("--canonical", action="store_true",
+                   help="write this hub's absolute path into .rmem and keep .rmem out of Git (per checkout and device)")
     p.set_defaults(fn=cmd_link)
     p = commands.add_parser("sync", help="commit only memory files; never push")
     p.add_argument("-m", "--message")
+    p.add_argument("--embedded", action="store_true",
+                   help="commit only hub files into the repository that contains the hub, without touching your index or files")
+    p.add_argument("--per-event", action="store_true", help="with --embedded: one commit per new ledger event, dated by the event")
+    p.add_argument("--dry-run", action="store_true", help="with --embedded: show the commits without creating them")
     p.set_defaults(fn=cmd_sync)
     p = commands.add_parser("version", help="kit version, hub manifest, and locally changed kit files (read-only)")
     p.set_defaults(fn=cmd_version)
@@ -2424,7 +2479,7 @@ core = SimpleNamespace(
     provenance=provenance, source_records=source_records, kit_root=kit_root, kit_version=kit_version,
     add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub,
     load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases,
-    section_lines=section_lines)
+    section_lines=section_lines, event_problem=event_problem)
 
 
 if __name__ == "__main__":

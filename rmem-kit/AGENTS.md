@@ -109,11 +109,13 @@ checking the old owner's jobs, take it over with `rmem claim <slug> --takeover
 --reason '...'`. Release finished work so others need not wait for expiry.
 
 Use separate code worktrees for concurrent experiments. Memory-thread leases do
-not lock the research source tree. Force takeover of a live, invalid or
-inconsistent claim requires inspecting the prior owner and jobs, plus a recorded
-`--reason`; it is recovery, not routine scheduling. Leases coordinate one local
-hub only. Never use two Git clones as concurrent authorities. Git merges do not
-reconcile authorization, ownership, or conclusions.
+not lock the research source tree. A hub copy inside a worktree is a branch copy,
+not a second memory: point the worktree at the canonical hub with
+`rmem link --canonical WORKTREE` (see [GIT.md](GIT.md)).
+Force takeover of a live, invalid or inconsistent claim requires inspecting the
+prior owner and jobs, plus a recorded `--reason`; it is recovery, not routine
+scheduling. Leases coordinate one local hub only. Never use two Git clones as concurrent
+authorities. Git merges do not reconcile authorization, ownership, or conclusions.
 
 Ordinary CLI mutations check claim files against ledger history first. Git
 stash/checkout/restore can leave ignored claims detached from tracked events;
@@ -148,7 +150,8 @@ Before a long wait or session end:
 3. Release finished work. Retain a lease only while you remain accountable; a
    running job may be handed off with its identity and monitoring plan.
 4. Run `rmem check`. Resolve size/corruption warnings before calling memory ready.
-5. Save a reviewed Git snapshot using the project workflow or `rmem sync`; report
+5. Save a reviewed Git snapshot using the project workflow or `rmem sync` (for a
+   hub inside the project repository, `rmem sync --embedded --per-event`); report
    failure rather than treating an uncommitted state as a durable backup.
 
 After a compaction, a resume or a fork, run `rmem resume` before anything else.

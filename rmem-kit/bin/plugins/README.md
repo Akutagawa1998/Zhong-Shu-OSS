@@ -46,7 +46,8 @@ empty), `core` and `args`.
 `clipped`, `fmt_event`, `now`, `load_config`, `display_time`, `parse_user_time`,
 `consistency_preflight`, `authorize_thread_write`, `describe_owner`,
 `thread_visible`, `run_git`, `provenance`, `source_records`, `kit_root` and
-`kit_version`. Write to the ledger only through `append_locked` while holding
+`kit_version`, plus `event_problem(event)` (the ledger validator: "" or a
+problem). Write to the ledger only through `append_locked` while holding
 `hub_lock(hub)`, and ask `authorize_thread_write` before writing for a thread.
 Lease helpers: `load_claim(hub, key)`, `lease_entries(hub)` (every `claims/` entry;
 resource keys start with `@`), `lease_status(meta, events, config)` (`live`,

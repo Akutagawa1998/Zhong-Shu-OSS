@@ -18,6 +18,9 @@ Initialization refuses a nonempty destination. Linking preserves existing
 `.rmem` pointer. It refuses a different existing hub unless `link --replace` is
 explicit. Relative links survive moving the whole project together. If you move
 only the hub or one linked folder, relink that folder. Quote paths with spaces.
+For Git worktrees or several checkouts of one project, use `link --canonical
+CHECKOUT`: it writes this device's absolute hub path into an untracked `.rmem`,
+so every checkout writes to the one canonical hub (see [GIT.md](GIT.md)).
 
 Before linking a legacy workspace, inspect its active instruction files. Linking
 preserves them; it does not compact old instructions or reconcile contradictions.
@@ -297,6 +300,9 @@ later correction links, and `verify` checks bytes and the ledger anchor.
 `highlight restore` writes only a separate historical review directory; it never
 rolls back the live hub or operational permissions. Capture requires a Git commit
 and explicit review for secret material. No remote artifact is fetched or backed up.
+Since 0.4.0 a highlight records line digests instead of copying the ledger
+(`--freeze-ledger` keeps the copy), and `highlight index --write` keeps a readable
+`HIGHLIGHTS_INDEX.md`.
 
 ## Version and kit manifest
 
@@ -345,11 +351,15 @@ appended. Writes fail with a message that points to `rmem doctor`.
 `check` validates structural integrity and memory budgets, not scientific validity,
 source availability, or all pending jobs. Consolidate settled evidence into
 `findings/` without deleting ledger events. Run `check` before a handoff, then
-commit memory using your project's normal Git flow. `sync` is an optional
-memory-only commit helper; it never pushes/pulls and reports Git failures.
-It requires the hub to be its own Git repository. For the default hub inside a
-research repository, use the parent project's normal Git workflow. Do not use
-`sync` while another agent is editing shared files.
+commit memory. `sync` is an optional memory-only commit helper; it never
+pushes/pulls and reports Git failures. For the default hub inside a research
+repository, `sync --embedded [--per-event]` commits only the hub files without
+touching your index or working tree (one commit per new event, dated by the
+event, with `--per-event`); plain `sync` still serves a hub that is its own
+repository. `check` reports conflict markers, order inversions, uncommitted
+events, a hub inside a linked worktree and highlights that do not verify;
+`repair --conflict-markers` and `guard install` help with the first two. See
+[GIT.md](GIT.md). Do not use `sync` while another agent is editing shared files.
 
 Model context is not automatically cleared. Use short recovery views and explicit
 checkpoints. The CLI is for cooperating agents, not hostile writers. Project

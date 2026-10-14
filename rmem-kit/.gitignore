@@ -6,3 +6,4 @@
 .DS_Store
 __pycache__/
 /local-roots.json
+/ledger.jsonl.bak-*
