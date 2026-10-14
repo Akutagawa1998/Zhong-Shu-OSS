@@ -70,3 +70,78 @@
 - AGENTS.md: a thread's row in the STATE thread index is edited under that
   thread's own lease; only the global STATE sections need `project-state`.
 - Event lines show `resource=NAME` for resource leases.
+
+## Step 2: requests, lessons and session resume
+
+### Added
+
+- Requests (`bin/research_handoff.py`). `rmem request --to thread:T|role:R|session:S
+  --id ID --note TEXT [--blocking] [--source EVENT] [--quote TEXT] [--user-decision]
+  [--thread T]` writes a `request` event. Requests are never refused by a lease, so
+  a session can file one in a thread that another session holds. A thread slug
+  with no file and no events is refused; a role must be a key of `roles` when
+  roles are configured.
+- A request marked `--user-decision` must cite the user with `--source EVENT` or
+  `--quote "the user's exact words"`; otherwise it is refused.
+- `rmem ack ID [--note]` and `rmem close ID --by EVENT|--reason TEXT
+  [--status done|withdrawn|rejected]`: open → acked → done, withdrawn or rejected.
+  `--by` takes an event ID, its first 8 or more hex digits, or `#SEQUENCE`. Anyone
+  may acknowledge or close a request; the event records `relation`
+  (`addressee`, `requester` or `other`). A second ack writes nothing; a closed
+  request cannot be acknowledged or closed again.
+- `rmem inbox [--for ADDRESS] [--all] [-n N]` (read-only) lists open requests with
+  their age in days. By default it shows the requests that reach the caller: its
+  session, the role it recorded with `session start --role`, the threads it leases
+  and the threads its role lists under `roles.ROLE.threads`.
+- `rmem status` starts with the open requests addressed to the caller (count and
+  up to 5 lines, blocking first), a count of open requests for other addressees, a
+  count of decisions by other sessions since the caller's last event, and up to 5
+  lessons that apply to it. Without a session it shows the number of open requests.
+- `rmem check` warns about each request that has waited longer than
+  `requests.ack_warn_days` without an acknowledgment, about malformed
+  `roles.ROLE.threads` entries, and about lesson files that are missing or no
+  longer match their ledger event.
+- Lessons. `rmem lesson add --id ID --rule TEXT --why TEXT [--applies-to
+  all|thread:T|role:R] [--source EVENT|--quote TEXT] [--supersedes ID]` writes
+  `lessons/<ID>.md` and a `lesson` event with the file's SHA-256. `rmem lesson list
+  [--applies-to …] [--all]` hides superseded lessons unless `--all` is given.
+  `rmem lesson export --format claude-memory|codex-agents` prints Markdown to paste
+  into Claude auto-memory or a Codex AGENTS.md; it never writes those files.
+- `rmem pending add --id ID --note TEXT`, `rmem pending close ID --note TEXT
+  [--quote TEXT]` and `rmem pending list [--all]` record what a session waits for,
+  such as options given to the user.
+- `rmem checkpoint [--thread T] --note "next step: …"` appends the next step.
+  `checkpoint --auto` (for hooks) writes a short automatic note, skips sessions
+  that never wrote to the hub, and never fails.
+- `rmem resume [--thread T] [--max-chars N] [-n N] [--hook]` (read-only) prints one
+  bounded continuation card (`resume.max_chars`, 6,000 characters by default):
+  identity and fork check, open requests, pending items, checkpoints, leases and
+  each leased thread's Next step section, decisions by other sessions since the
+  caller's last event, the authority entries of MAP.md, lessons, recent events and
+  lines from module `resume_sections` hooks. A session started with `--parent`
+  also sees its parent's pending items, checkpoints, events and requests. A
+  session without events is told how to link a parent and shown the most recent
+  sessions.
+- `rmem hooks install --claude [--project DIR] [--write]` prints, or with
+  `--write` merges into `<project>/.claude/settings.json` (keeping a timestamped
+  backup and refusing malformed JSON), SessionStart hooks (`startup`, `resume`,
+  `compact`) that run `rmem resume --hook` and PreCompact hooks (`auto`, `manual`)
+  that run `rmem checkpoint --auto`. `--hook` reads the hook's JSON input for the
+  conversation ID when the hook process lacks `CLAUDE_CODE_SESSION_ID`.
+  `rmem hooks install --codex` prints an AGENTS.md snippet.
+- Configuration group `resume` (`max_chars`, `recent_events`) and a `threads` list
+  inside a `roles` entry (see CONFIG.md).
+- Event lines show `to=ADDRESS` for requests.
+- HANDOFF.md explains requests, lessons, pending items, checkpoints, resume and
+  the hooks, including what the hooks assume about Claude Code.
+
+### Changed
+
+- AGENTS.md: after a compaction, a resume or a fork, run `rmem resume` first;
+  record pending items, checkpoints, requests and lessons as they happen; the
+  ownership table lists requests and `lessons/`.
+- The block that `rmem link` writes tells agents to run `rmem resume` after a
+  compaction, a resume or a fork.
+- `rmem sync` commits `lessons/*.md` together with the other memory files.
+- BOOTSTRAP.md ends with preparing roles, lessons, requests and hooks before
+  handing the hub to working sessions.
