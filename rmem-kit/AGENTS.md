@@ -80,7 +80,9 @@ between a worker holding its own thread and the coordinator. Direct file editing
 is cooperative: the CLI cannot prevent an external editor from ignoring claims.
 
 Use separate code worktrees for concurrent experiments. Memory-thread claims do
-not lock the research source tree. Force takeover requires inspecting the prior
+not lock the research source tree. A hub copy inside a worktree is a branch copy,
+not a second memory: point the worktree at the canonical hub with
+`rmem link --canonical WORKTREE` (see [GIT.md](GIT.md)). Force takeover requires inspecting the prior
 owner and jobs, plus a recorded `--reason`; it is recovery, not routine scheduling.
 Claims coordinate one local hub only. Never use two Git clones as concurrent
 authorities. Git merges do not reconcile authorization, ownership, or conclusions.
@@ -102,7 +104,8 @@ Before compaction, a long wait, or session end:
 3. Release finished work. Retain a claim only while you remain accountable; a
    running job may be handed off with its identity and monitoring plan.
 4. Run `rmem check`. Resolve size/corruption warnings before calling memory ready.
-5. Save a reviewed Git snapshot using the project workflow or `rmem sync`; report
+5. Save a reviewed Git snapshot using the project workflow or `rmem sync` (for a
+   hub inside the project repository, `rmem sync --embedded --per-event`); report
    failure rather than treating an uncommitted state as a durable backup.
 
 `check` fails when STATE or a thread is over its cap and warns once it reaches
