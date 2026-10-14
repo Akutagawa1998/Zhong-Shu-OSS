@@ -168,7 +168,9 @@ for dense shorthand: retain normal spaces and paragraphs, explain local
 abbreviations, and move details into indexed records/evidence, such as
 `findings/<topic>.md` with a one-line pointer. Never delete spaces to pass a cap.
 Put settled findings in concise
-topic files with event IDs, caveats, and supersession links. Do not erase negative
+topic files with event IDs, caveats, and supersession links. Seal a finished
+thread, and roll or archive a long one, with `rmem thread` ([LIFECYCLE.md](LIFECYCLE.md));
+these keep the original bytes instead of deleting text. Do not erase negative
 results to meet a budget. A fresh agent
 should identify goal, constraints, ownership, unfinished jobs, and one next step
 without reading raw history. This is a recovery protocol, not a research-mode controller;

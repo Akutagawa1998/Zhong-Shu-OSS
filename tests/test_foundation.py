@@ -121,6 +121,7 @@ class FoundationTests(unittest.TestCase):
         self.assertTrue(all(isinstance(module, type(core)) for module in core.FEATURE_MODULES))
         for module in core.FEATURE_MODULES:  # every built-in module is shipped by init
             self.assertIn(Path(module.__file__).name, core.KIT_HELPERS)
+            self.assertEqual(Path(module.__file__).resolve().parent, KIT / "bin", module.__name__)
         names = ("RmemError find_hub validate_hub hub_lock events_locked append_locked actor one_line "
                  "identifier count regex safe_path atomic_write open_regular bounded_lines text_chars "
                  "text_excerpt Output clipped fmt_event now load_config display_time parse_user_time "

@@ -108,6 +108,13 @@ the budget modest.
 |---|---|---|
 | `staleness.events_after_edit` | 20 | ledger events about a thread after its file last changed before it counts as stale (at least 1) |
 
+Read by `rmem check` (`bin/research_lifecycle.py`): an active thread with more
+events than this since its last change gets a `warn:` line. The last change is
+the last Git commit that touched the file when the hub is in Git and the file has
+no uncommitted changes, otherwise its modification time. Claim, release and
+lifecycle events do not count; sealed and archived threads are skipped. See
+[LIFECYCLE.md](LIFECYCLE.md).
+
 ## `git`
 
 | Key | Default | Meaning |
@@ -125,8 +132,8 @@ nothing is stored. A hub whose ledger Git ignores gets no warning.
 | `storage.hub_warn_mb` | 200 | hub size, in megabytes, that triggers a warning (greater than 0) |
 | `storage.file_warn_mb` | 5 | single-file size, in megabytes, that triggers a warning (greater than 0) |
 
-The `staleness` and `storage` groups are reserved for the features that read
-them; until such a feature is installed they only validate.
+The `storage` group is reserved for a later storage report; today it only
+validates.
 
 ## `notes` — note bodies and command texts
 

@@ -41,10 +41,12 @@ import research_identity as identity
 import rmem_config
 import research_queries as queries
 import research_git
+import research_lifecycle as lifecycle
+import research_upgrade
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
 # WHY: handoff comes first so requests addressed to the caller lead the module lines in status.
-FEATURE_MODULES = [handoff, identity, queries, research_git]
+FEATURE_MODULES = [handoff, identity, queries, research_git, lifecycle, research_upgrade]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -860,8 +862,8 @@ def describe_owner(ctx, slug: str) -> str:
 
 
 def thread_visible(ctx, slug: str) -> bool:
-    """Whether status lists this thread by default."""
-    return True
+    """Whether status lists this thread: sealed and archived threads are hidden unless `status --all`."""
+    return bool(getattr(getattr(ctx, "args", None), "all", False)) or lifecycle.visible(ctx, slug)
 
 
 def consistency_snapshot(hub: Path, events=None):
@@ -1170,11 +1172,14 @@ def cmd_status(a):
                                    caps["soft_ratio"])
             except (OSError, RmemError) as exc:
                 share = "unreadable: " + clipped(exc, 120)
-            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 220)} · {share}")
+            state = lifecycle.state_of(ctx, thread.stem)
+            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 220)} · {share}"
+                    + ("" if state == "active" else f" · {state}"))
         if len(listed) > 40:
             out.add(f"[thread list truncated: {len(listed)} total; select --thread]")
         if len(listed) < len(threads):
-            out.add(f"[{len(threads) - len(listed)} thread(s) hidden by lifecycle state; --thread SLUG still shows one]")
+            out.add(f"[{len(threads) - len(listed)} sealed or archived thread(s) hidden; "
+                    "`rmem status --all` lists them and --thread SLUG shows one]")
         recent, unfinished, locks, appended = deque(maxlen=a.n), {}, 0, 0
         for event in events:
             if event["kind"] == "run_started" and event.get("run_id"):
@@ -1976,10 +1981,12 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "findings/README.md", "RECORDS.md", "RECORD_TEMPLATE.json", "HIGHLIGHTS.md",
              "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", "INDEXED_READING.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
-             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md", "GIT.md")
+             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md", "GIT.md",
+             "LIFECYCLE.md", "UPGRADE.md", "KIT_HISTORY.json")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
                "research_consistency.py", "context_reader.py", "rmem_config.py",
-               "research_queries.py", "research_identity.py", "research_handoff.py", "research_git.py")
+               "research_queries.py", "research_identity.py", "research_handoff.py", "research_git.py",
+               "research_lifecycle.py", "research_upgrade.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
                 (None, "__pycache__/"), (None, "/ledger.jsonl.bak-*"))
@@ -2042,14 +2049,14 @@ def cmd_init(a):
 
 
 # Hub folders whose Markdown files are memory (committed by sync).
-MEMORY_DIRS = ("threads", "findings", "journal", "notes", "lessons")
+MEMORY_DIRS = ("threads", "findings", "journal", "notes", "lessons", "history")
 
 
 def memory_path(value: str) -> bool:
     path = Path(value)
     return (value in ("STATE.md", "MAP.md", "ledger.jsonl") or
             len(path.parts) >= 2 and path.parts[0] in MEMORY_DIRS
-            and (path.suffix == ".md" or path.name == ".gitkeep"))
+            and (path.suffix == ".md" or path.name in (".gitkeep", "SNAPSHOTS.json")))
 
 
 def cmd_sync(a):
@@ -2290,6 +2297,7 @@ def build_parser():
     p.add_argument("-n", type=count, default=8)
     p.add_argument("--thread", type=identifier)
     p.add_argument("--include-locks", action="store_true", help="also list claim/release events")
+    p.add_argument("--all", action="store_true", help="also list sealed and archived threads")
     p.set_defaults(fn=cmd_status)
     p = commands.add_parser("recent", help="bounded ledger query; claim/release events are hidden unless --include-locks")
     p.add_argument("-n", type=queries.limit, default=20, help=f"events to show (at most {queries.QUERY_MAX})")
