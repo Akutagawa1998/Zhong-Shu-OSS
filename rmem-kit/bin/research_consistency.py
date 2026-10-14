@@ -1,10 +1,29 @@
-"""Compare local claim files with append-ordered ownership history.
+"""Compare local claim files with append-ordered ownership history, and compute
+lease liveness from the holder session's latest ledger event.
 
 No filesystem mutation, cross-clone locking, or automatic ownership recovery.
 """
+import datetime as dt
+import math
+
+# A resource lease (something outside the hub, such as a shared document section)
+# lives in claims/@NAME and its events carry `resource` instead of `thread`. Thread
+# slugs start with a letter or digit, so the two kinds of key never collide.
+RESOURCE_PREFIX = "@"
+
+
+def lease_key(event):
+    """Ownership key of a claim/release event: the thread slug or '@NAME'; None for neither."""
+    if event.get("thread"):
+        return event["thread"]
+    if event.get("resource"):
+        return RESOURCE_PREFIX + event["resource"]
+    return None
 
 
 def forced(event):
+    # A --takeover of an expired lease records previous_owner and reason too, so it
+    # is treated exactly like a forced recovery.
     return bool(event.get("reason")) and "previous_owner" in event
 
 
@@ -15,9 +34,9 @@ def same_owner(left, right):
 def ownership_history(events):
     states = {}
     for event in events:
-        if event.get("kind") not in {"claim", "release"} or not event.get("thread"):
+        slug = lease_key(event)
+        if event.get("kind") not in {"claim", "release"} or not slug:
             continue
-        slug = event["thread"]
         state = states.setdefault(slug, {"active_claim": None, "last_event": None, "problem": ""})
         active = state["active_claim"]
         if event["kind"] == "claim":
@@ -44,7 +63,7 @@ def ownership_history(events):
 
 
 def claim_issues(events, disk_claims):
-    """disk_claims maps each present directory to {metadata, problem}."""
+    """disk_claims maps each present directory (thread slug or '@NAME') to {metadata, problem}."""
     states = ownership_history(events)
     issues = []
     for slug in sorted(set(states) | set(disk_claims)):
@@ -80,3 +99,39 @@ def claim_issues(events, disk_claims):
                            "ledger_session": active.get("session") if active else None,
                            "ledger_agent": active.get("agent") if active else None})
     return issues
+
+
+def parse_time(value):
+    """A stored ISO time with an offset, as an aware datetime; None when unreadable."""
+    try:
+        parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def session_activity(events):
+    """Latest ingestion time (ts) per session. Any event kind renews that session's leases."""
+    latest = {}
+    for event in events:
+        session = event.get("session")
+        when = parse_time(event.get("ts")) if session else None
+        if when is not None and (session not in latest or when > latest[session]):
+            latest[session] = when
+    return latest
+
+
+def valid_ttl(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def lease_state(meta, activity, default_ttl, now):
+    """Liveness of one lease (claims/<key>/meta.json). A lease is live while
+    now - last_activity <= ttl; legacy claims without lease_ttl_hours use the default."""
+    ttl = meta.get("lease_ttl_hours") if valid_ttl(meta.get("lease_ttl_hours")) else default_ttl
+    since = parse_time(meta.get("ts"))
+    times = [t for t in (since, activity.get(meta.get("session"))) if t is not None]
+    last = max(times) if times else now
+    expires = last + dt.timedelta(hours=ttl)
+    return {"ttl_hours": ttl, "since": since, "last_activity": last, "expires_at": expires, "live": now <= expires}
