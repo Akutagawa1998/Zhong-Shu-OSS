@@ -875,7 +875,15 @@ def lease_details(lease: dict, config: dict) -> str:
         end = f"expires {display_time(lease['expires_at'].isoformat(), config)}"
     else:
         end = f"expired {hours_text((dt.datetime.now(dt.timezone.utc) - lease['expires_at']).total_seconds() / 3600)} ago"
-    return f"last activity {when}, lease {lease['ttl_hours']:g}h, {end}"
+    return f"last activity {when}, lease {lease['ttl_hours']:g}h, {end}{later_activity(lease, config, '; ')}"
+
+
+def later_activity(lease: dict, config: dict, separator: str) -> str:
+    """Note the holder's activity after a lapsed lease (a lapse is sticky; the holder renews by claiming again)."""
+    later = lease.get("holder_last_activity")
+    if lease["live"] or later is None or later <= lease["last_activity"]:
+        return ""
+    return f"{separator}holder last active {display_time(later.isoformat(), config)} (claim again to renew)"
 
 
 def lease_holder(meta: dict, lease: dict, config: dict) -> str:
@@ -982,7 +990,7 @@ def describe_owner(ctx, slug: str) -> str:
             f"{display_time(lease['last_activity'].isoformat(), config)} · lease {lease['ttl_hours']:g}h")
     if not lease["live"]:
         age = (dt.datetime.now(dt.timezone.utc) - lease["expires_at"]).total_seconds() / 3600
-        text += f" (expired {hours_text(age)} ago; takeover with --takeover --reason)"
+        text += f" (expired {hours_text(age)} ago; takeover with --takeover --reason)" + later_activity(lease, config, " · ")
     return text
 
 
@@ -1324,7 +1332,7 @@ def cmd_status(a):
             except (OSError, RmemError) as exc:
                 share = "unreadable: " + clipped(exc, 120)
             state = lifecycle.state_of(ctx, thread.stem)
-            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 220)} · {share}"
+            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 360)} · {share}"
                     + ("" if state == "active" else f" · {state}"))
         if len(listed) > 40:
             out.add(f"[thread list truncated: {len(listed)} total; select --thread]")

@@ -1,3 +1,84 @@
+## [0.4.0] - 2026-10-14
+
+Driven by four weeks of daily use as the shared hub of the pilot project (Claude Code
+and Codex, several terminals and machines). The pitfalls and the plan are in
+[reports/pilot-lessons-20261014](reports/pilot-lessons-20261014/REPORT.md);
+per-area details are in [docs/changes/](docs/changes/).
+
+### Features
+- **Configuration and versions.** Optional `hub-config.json` (caps, display time
+  zone, roles, lease TTL, request and staleness thresholds). `VERSION`,
+  `rmem version`, and a `.kit-manifest.json` written by `init` so `check` can name
+  locally changed kit files. `rmem upgrade --from KIT` (dry run unless `--apply`)
+  updates unchanged kit files, adds new ones, lists conflicts, never touches
+  project data, and recognizes hubs installed before 0.4.0 through
+  `KIT_HISTORY.json`. Project code goes in `bin/plugins/`, loaded after the
+  built-in feature modules.
+- **Context caps count characters.** The thread cap is 9,000 characters (was
+  6,000 bytes, three times stricter for Chinese text). `check` warns from 70% and
+  fails above 100% with advice to move detail into findings, never to compress
+  wording. `status` shows each file's share of its cap.
+- **Read without write access.** Read commands fall back to an unlocked snapshot
+  when the hub is not writable (Codex sandboxes), skipping an in-progress final
+  line. `rmem doctor` explains access, identity sources, config and plugins.
+- **Bounded queries.** `recent --since/--until` (local time, ISO or ages such as
+  `6h`), `--after-seq`, `--from-session`, `--other-sessions`; claim/release lines
+  hidden by default; `-n` is clamped instead of refused. `show --field NAME --page N`
+  reads a long field completely; `catalog --regex` and repeated `--query`;
+  `export` writes a JSONL slice for other tools.
+- **Write path.** `--note-file` stores multi-line bodies under `notes/` (content
+  addressed; the ledger keeps path and hash). All validation happens before any
+  lock. `--code-ref`, `--cmd`/`--cmd-file`, `--workdir`, `--set KEY=VALUE` and
+  `--no-provenance` describe code that ran elsewhere; `rmem capture` records a
+  submitted remote command without running it. The local Git probe ignores the
+  hub's own files. Secret-looking text is refused.
+- **Session identity.** Without `--session`, rmem derives `claude-<conversation
+  ID>` or `codex-<thread ID>`, records `harness_session` and effort on every event,
+  and refuses writes from a probable fork. `session start/update` record role,
+  model, effort and parent; `whoami` shows the identity in use. `--agent` and
+  `--session` work before or after the command name.
+- **Leases instead of write locks.** A claim is a lease with a TTL, renewed by
+  any event of its holder; expiry is sticky. `log --thread` needs no claim and is
+  refused only by another session's live lease. `claim --wait`,
+  `claim --takeover --reason` (expired leases), and resource leases for files
+  outside the hub (`claim --resource NAME`).
+- **Handoff.** Requests with addressees and states (`request`, `ack`, `close`,
+  `inbox`), shown at the top of `status`; lessons (`lesson add/list/export`) that
+  move collaboration rules out of private agent memories; `pending`,
+  `checkpoint`, and `rmem resume`, a bounded card to read after a compaction,
+  resume or fork. `hooks install --claude` (optional) runs it from Claude Code.
+- **Git for hubs inside a project repository.** `sync --embedded [--per-event]`
+  commits only hub files through a temporary index (one commit per event, dated
+  with the event time; the working tree and the user's index stay untouched;
+  never pushes). `link --canonical`, `repair --conflict-markers`, `guard install`,
+  and `check` lines for conflict markers, timestamp order, linked worktrees and
+  old uncommitted events.
+- **Highlights without a ledger copy.** New highlights store line digests (with
+  deltas) instead of the whole ledger; old highlights still verify and restore;
+  `--freeze-ledger` keeps the old format; `highlight index` writes the index.
+- **Thread lifecycle.** `thread seal/reopen/archive/roll` (rewrites are dry runs
+  unless `--apply`; originals keep exact bytes and hashes under `history/`),
+  sealed threads hidden from `status`, staleness warnings in `check`, multi-hop
+  archive routes.
+
+### Design Rationale
+- The hub should make the right workflow the easy one: agents parsed the raw
+  ledger, compressed prose to pass byte caps, wrote claim/release pairs around
+  every log, and kept collaboration rules in private memories because the CLI
+  had no better path. Each feature above removes one of those reasons.
+- Anything that rewrites files outside the ledger, installs hooks or upgrades a
+  hub is a dry run by default. Ledger history is never rewritten; repairs and
+  upgrades append an event.
+
+### Notes & Caveats
+- Kits before 0.4.0 cannot read version-2 highlights; use `--freeze-ledger` while
+  old and new kits share one hub. Upgrade installed hubs with `rmem upgrade`, then
+  relink projects so their instruction block mentions `resume`.
+- The Claude Code hook schema is assumed from documentation, not verified on
+  every version; hooks stay optional. Parallel subagents in one conversation
+  share a harness ID and must pass their own `--session`.
+- Leases coordinate one local hub; there is still no cross-clone lock.
+
 ## [0.3.1] - 2026-09-23
 
 ### Fixes and protocol changes

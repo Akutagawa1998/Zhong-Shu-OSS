@@ -17,6 +17,7 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1] / "rmem-kit"
 CLI = KIT / "bin" / "rmem"
+VERSION = (KIT / "VERSION").read_text().strip()
 
 
 def load_core():
@@ -388,7 +389,7 @@ class FoundationTests(unittest.TestCase):
         doctor = self.call("doctor", env=env).stdout
         self.assertIn(f"hub: {self.hub} (found via RMEM_HUB)", doctor)
         self.assertIn(f"python: {sys.version.split()[0]}", doctor)
-        self.assertIn("kit: rmem-kit 0.4.0-dev", doctor)
+        self.assertIn(f"kit: rmem-kit {VERSION}", doctor)
         self.assertIn("ledger.jsonl: read ok, write ok", doctor)
         self.assertIn("CODEX_THREAD_ID: present", doctor)
         self.assertIn("CLAUDE_CODE_SESSION_ID: absent", doctor)
@@ -418,7 +419,7 @@ class FoundationTests(unittest.TestCase):
     def test_init_writes_kit_manifest_and_version_reports_it(self):
         manifest = json.loads((self.hub / ".kit-manifest.json").read_text())
         version = (KIT / "VERSION").read_text().strip()
-        self.assertEqual(version, "0.4.0-dev")
+        self.assertRegex(version, r"^0\.4\.\d+(-dev)?$")
         self.assertEqual(manifest["kit_version"], version)
         self.assertEqual(manifest["schema_version"], 1)
         for name in ("bin/rmem", "bin/rmem_config.py", "VERSION", "CONFIG.md", ".rgignore",

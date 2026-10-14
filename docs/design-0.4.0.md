@@ -1,5 +1,11 @@
 # rmem-kit 0.4.0 design
 
+Status: implemented in 0.4.0 (2026-10-14). Where a track deviated from these
+contracts, the reason is in `docs/changes/<track>.md`; the adversarial review
+after integration changed two contracts: derived sessions use the full harness ID
+(`claude-<ID>`, `codex-<ID>`), and the `recent` event filter is `--from-session`
+so that `--session` always means the caller.
+
 Source of the requirements: `reports/pilot-lessons-20261014/REPORT.md`
 (pitfalls PF-01…PF-12, plan items P0-1…P1-9). This file fixes the contracts
 that let four tracks work in parallel. Read it before changing code.

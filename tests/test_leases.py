@@ -124,7 +124,10 @@ class LeaseTests(unittest.TestCase):
         # A later event of the holder must not revive the lease: other-b already writes there.
         self.call("log", "--note", "the owner is back, elsewhere")
         self.call("log", "--thread", "alpha", "--note", "other-b keeps working", env=self.other)
-        self.assertIn("expired", self.call("status", env=self.other).stdout.split("## Threads")[1].splitlines()[1])
+        row = self.call("status", env=self.other).stdout.split("## Threads")[1].splitlines()[1]
+        self.assertIn("expired", row)
+        # The lapse is sticky, but the holder's later work must stay visible next to it.
+        self.assertRegex(row, f"holder last active {TIME} \\(claim again to renew\\)")
         warned = self.call("log", "--thread", "alpha", "--note", "the owner writes to its old thread")
         self.assertIn("your lease on thread 'alpha' expired at", warned.stderr)
         self.assertIn("since then other-b wrote to it", warned.stderr)

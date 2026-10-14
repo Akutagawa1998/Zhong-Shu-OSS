@@ -14,6 +14,7 @@ import unittest
 
 KIT = Path(__file__).resolve().parents[1] / "rmem-kit"
 CLI = KIT / "bin" / "rmem"
+VERSION = (KIT / "VERSION").read_text().strip()
 PROJECT = ("STATE.md", "MAP.md", "ledger.jsonl", "hub-config.json", "findings/README.md", "threads/alpha.md")
 
 
@@ -68,7 +69,7 @@ class UpgradeTests(unittest.TestCase):
         output = self.upgrade().stdout
         self.assertEqual(self.snapshot(), before)
         self.assertIn("dry run; nothing was changed", output)
-        self.assertIn("from: kit 0.4.0-dev (recorded in .kit-manifest.json)", output)
+        self.assertIn(f"from: kit {VERSION} (recorded in .kit-manifest.json)", output)
         self.assertIn(f"to: kit 0.9.0 from {self.kit}", output)
         self.assertRegex(output, r"update \(unchanged since install; the kit changed it\): \d+")
         self.assertIn("- README.md (as installed, per the manifest)", output)
@@ -99,13 +100,13 @@ class UpgradeTests(unittest.TestCase):
         self.assertTrue(after.startswith(ledger))
         self.assertEqual(after[len(ledger):].count(b"\n"), 1)
         event = self.events()[-1]
-        self.assertEqual((event["kind"], event["from_version"], event["to_version"]), ("kit_upgraded", "0.4.0-dev", "0.9.0"))
+        self.assertEqual((event["kind"], event["from_version"], event["to_version"]), ("kit_upgraded", VERSION, "0.9.0"))
         self.assertEqual((event["counts"]["add"], event["counts"]["conflict"]), (1, 1))
         self.assertGreaterEqual(event["counts"]["update"], 4)
         self.assertEqual(event["conflicts"], ["AGENTS.md"])
         manifest = json.loads((self.hub / ".kit-manifest.json").read_text())
         self.assertEqual(manifest["kit_version"], "0.9.0")
-        self.assertEqual(manifest["upgraded_from"], "0.4.0-dev")
+        self.assertEqual(manifest["upgraded_from"], VERSION)
         self.assertIn("first_installed_at", manifest)
         self.assertEqual(manifest["files"]["NEWDOC.md"], sha((self.kit / "NEWDOC.md").read_bytes()))
         self.assertEqual(manifest["files"]["AGENTS.md"], sha((self.kit / "AGENTS.md").read_bytes()))
@@ -231,7 +232,7 @@ class UpgradeTests(unittest.TestCase):
 
     def test_current_kit_is_readable_and_a_fresh_hub_is_up_to_date(self):
         output = self.call("upgrade", "--from", KIT).stdout
-        self.assertIn("Nothing to upgrade: the hub already has kit 0.4.0-dev.", output)
+        self.assertIn(f"Nothing to upgrade: the hub already has kit {VERSION}.", output)
         self.assertIn("nothing recorded", self.call("upgrade", "--from", KIT, "--apply").stdout)
 
     def test_kit_history_lists_the_released_versions(self):

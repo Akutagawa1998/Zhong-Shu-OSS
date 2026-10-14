@@ -164,5 +164,7 @@ def lease_state(meta, activity, default_ttl, now, key=None):
             break
         last = max(last, end)
     expires = expired or last + span
+    # WHY: after a lapse the holder may keep working; show that, so a lapsed lease is not mistaken for an idle one.
+    holder_last = max([last] + [end for _, end in spans])
     return {"ttl_hours": ttl, "since": since, "last_activity": last, "expires_at": expires,
-            "live": expired is None and now <= expires}
+            "holder_last_activity": holder_last, "live": expired is None and now <= expires}

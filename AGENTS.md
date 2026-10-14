@@ -25,6 +25,19 @@ not the active state of Zhong-Shu or the pilot project. Keep them project-neutra
   consuming project's claims as part of kit development.
 - Document index-first recovery after project entry, active context and status:
   metadata index → relevant thread → catalog/show → exact cited evidence.
-  Target STATE near 3 KB and threads near 1–3 KB while retaining existing hard
-  caps. Keep normal spaces and explain abbreviations; do not compress prose to
+  Caps count characters and live in `hub-config.json`; keep STATE and threads well
+  under them. Keep normal spaces and explain abbreviations; do not compress prose to
   pass a size check. A reader's unindexed-path refusal is not OS isolation.
+
+- Change the kit first and upgrade hubs with `rmem upgrade`; never patch an
+  installed hub's `bin/` (that is how the pilot project copy drifted from 0.3.1).
+  Project-specific code belongs in a hub's `bin/plugins/`, settings in its
+  `hub-config.json`.
+- A new feature is a module in `rmem-kit/bin/` registered in `FEATURE_MODULES`
+  (see `rmem-kit/bin/plugins/README.md` for the hooks). List every new kit file in
+  `KIT_FILES`/`KIT_HELPERS`, which must stay tuple literals because `upgrade`
+  parses them.
+- Keep Python 3.10 compatibility. Anything that rewrites files outside the ledger,
+  installs hooks or upgrades a hub is a dry run unless `--apply` or `--write` is
+  given. `sync` commits only hub files; nothing pushes.
+- Record user-facing changes in `CHANGELOG.md`; open work goes to `BACKLOG.md`.
