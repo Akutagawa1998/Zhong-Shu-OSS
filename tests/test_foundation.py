@@ -118,7 +118,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_core_namespace_exposes_the_documented_contract(self):
         core = load_core()
-        self.assertEqual(core.FEATURE_MODULES, [])
+        self.assertIsInstance(core.FEATURE_MODULES, list)
         names = ("RmemError find_hub validate_hub hub_lock events_locked append_locked actor one_line "
                  "identifier count regex safe_path atomic_write open_regular bounded_lines text_chars "
                  "text_excerpt Output clipped fmt_event now load_config display_time parse_user_time "

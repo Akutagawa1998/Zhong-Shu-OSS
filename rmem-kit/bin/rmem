@@ -34,11 +34,13 @@ import uuid
 from research_records import (catalog_view, coverage_view, load_record_file,
                               show_view, validate_record)
 import research_highlights as highlights
-from research_consistency import claim_issues, ownership_history
+from research_consistency import (RESOURCE_PREFIX, claim_issues, lease_state, ownership_history,
+                                  same_owner, session_activity)
+import research_identity as identity
 import rmem_config
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
-FEATURE_MODULES = []
+FEATURE_MODULES = [identity]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -48,7 +50,6 @@ STATE_MAX_CHARS = _CAPS["state_max_chars"]
 THREAD_MAX_CHARS = _CAPS["thread_max_chars"]
 OUTPUT_MAX_CHARS = _CAPS["output_max_chars"]
 SOFT_RATIO = _CAPS["soft_ratio"]
-STALE_CLAIM_HOURS = rmem_config.DEFAULTS["leases"]["default_ttl_hours"]
 LINE_MAX_CHARS = 1200
 EVENT_MAX_CHARS = 65536
 SECTION_MAX_LINES = 40
@@ -198,17 +199,17 @@ def one_line(value: str, name: str, limit: int = 1000) -> str:
 
 
 def actor(a, required: bool = False) -> dict:
-    who = a.agent or os.environ.get("RMEM_AGENT")
-    if not who:
-        who = "claude" if os.environ.get("CLAUDECODE") else (
-            "codex" if any(k.startswith("CODEX_") for k in os.environ) else "human")
+    who = a.agent or os.environ.get("RMEM_AGENT") or identity.agent_label()
     try:
         identifier(who)
     except argparse.ArgumentTypeError as exc:
         raise RmemError(f"invalid agent label: {exc}") from exc
-    session = a.session or os.environ.get("RMEM_SESSION")
+    # WHY: shells in Claude Code and Codex forget exported variables between tool calls,
+    # so without --session or RMEM_SESSION the conversation's own ID names the session.
+    session = a.session or os.environ.get("RMEM_SESSION") or identity.derived_session()
     if required and not session:
-        raise RmemError("set a unique RMEM_SESSION (or --session) for this working session")
+        raise RmemError("no session: pass --session ID on every call (exported variables do not persist between "
+                        "agent tool calls), set RMEM_SESSION, or run inside Claude Code or Codex, where rmem derives one")
     if session and not SAFE_SESSION.fullmatch(session):
         raise RmemError("session must be 1–128 letters/digits/._:@+- and start with a letter or digit")
     result = {"agent": who}
@@ -647,17 +648,26 @@ def events_locked(hub: Path):
 def append_locked(hub: Path, event: dict) -> dict:
     # Caller holds the hub lock: assign the next step without rewriting legacy
     # rows, whose ledger position supplies their historical step number.
-    total, maximum, event_ids = 0, 0, set()
+    # The harness ID and CLAUDE_EFFORT are recorded on every event; a session bound to
+    # another conversation is refused here, the last guard for every ledger writer.
+    fields = identity.process_fields()
+    session, harness_id = event.get("session"), event.get("harness_session", fields.get("harness_session"))
+    total, maximum, event_ids, bound = 0, 0, set(), None
     for previous in events_locked(hub):
         total += 1
         maximum = max(maximum, previous.get("sequence", 0))
         if previous.get("event_id"):
             event_ids.add(previous["event_id"])
+        if harness_id and session and previous.get("session") == session:
+            bound = identity.next_binding(bound, previous)
+    fork = identity.fork_problem(session, harness_id, bound)
+    if fork:
+        raise RmemError(fork)
     event_id = uuid.uuid4().hex
     while event_id in event_ids:
         event_id = uuid.uuid4().hex
     event = {"ts": now(),
-             "host": socket.gethostname(), **event,
+             "host": socket.gethostname(), **fields, **event,
              "event_id": event_id, "sequence": max(total, maximum) + 1,
              "recorded_host": socket.gethostname(), "cwd": str(Path.cwd())}
     problem = event_problem(event)
@@ -681,7 +691,7 @@ def fmt_event(event: dict, config=None) -> str:
     if event.get("session"):
         who += " s=" + clipped(event["session"], 128)
     bits = [stamp, who, event["kind"]]
-    for name in ("id", "thread", "status", "job_id"):
+    for name in ("id", "thread", "resource", "status", "job_id"):
         if event.get(name):
             bits.append(f"{name}={clipped(event[name], 100)}")
     if event.get("metrics"):
@@ -723,28 +733,103 @@ def load_claim(hub: Path, slug: str):
     return record, ""
 
 
-def require_claim(hub: Path, slug: str, who: dict):
-    consistency_preflight(hub)
-    meta, problem = load_claim(hub, slug)
-    if problem:
-        raise RmemError(f"thread '{slug}': {problem}; claim it before writing or running")
-    if (meta["session"], meta["agent"]) != (who["session"], who["agent"]):
-        raise RmemError(f"thread '{slug}' belongs to session {clipped(meta['session'])}, not this session")
-    return meta
+def lease_entries(hub: Path) -> list:
+    """[(key, metadata, problem)] for every claims/ entry: thread slugs and '@NAME' resource leases."""
+    entries = []
+    for directory in claim_directories(hub):
+        if directory.name == ".gitkeep":
+            continue
+        name = directory.name
+        try:
+            identifier(name[len(RESOURCE_PREFIX):] if name.startswith(RESOURCE_PREFIX) else name)
+            metadata, problem = load_claim(hub, name)
+        except (RmemError, argparse.ArgumentTypeError) as error:
+            metadata, problem = None, str(error)
+        entries.append((name, metadata, problem))
+    return entries
+
+
+def lease_status(meta: dict, events, config: dict, activity=None) -> dict:
+    """Liveness of one lease: live while now - (its session's latest ledger event) <= its TTL.
+    Keys: ttl_hours, since, last_activity, expires_at (aware datetimes) and live."""
+    activity = session_activity(events) if activity is None else activity
+    return lease_state(meta, activity, config["leases"]["default_ttl_hours"], dt.datetime.now(dt.timezone.utc))
+
+
+def held_leases(hub: Path, who: dict, events, config: dict) -> list:
+    """[(key, metadata, lease)] for the valid thread and resource leases this session and agent hold."""
+    activity = session_activity(events)
+    return [(key, meta, lease_status(meta, events, config, activity))
+            for key, meta, problem in lease_entries(hub) if meta and not problem and same_owner(meta, who)]
+
+
+def hours_text(hours: float) -> str:
+    return f"{max(1, round(hours * 60))} min" if hours < 1 else f"{hours:.1f} h"
+
+
+def lease_label(key: str) -> str:
+    return f"resource '{key[len(RESOURCE_PREFIX):]}'" if key.startswith(RESOURCE_PREFIX) else f"thread '{key}'"
+
+
+def lease_argument(key: str) -> str:
+    return f"--resource {key[len(RESOURCE_PREFIX):]}" if key.startswith(RESOURCE_PREFIX) else key
+
+
+def lease_details(lease: dict, config: dict) -> str:
+    """'last activity T, lease Nh, expires T' (or 'expired N h ago')."""
+    when = display_time(lease["last_activity"].isoformat(), config)
+    if lease["live"]:
+        end = f"expires {display_time(lease['expires_at'].isoformat(), config)}"
+    else:
+        end = f"expired {hours_text((dt.datetime.now(dt.timezone.utc) - lease['expires_at']).total_seconds() / 3600)} ago"
+    return f"last activity {when}, lease {lease['ttl_hours']:g}h, {end}"
+
+
+def lease_holder(meta: dict, lease: dict, config: dict) -> str:
+    """'agent / session (last activity T, lease Nh, expires T)' for messages about another session's lease."""
+    return f"{clipped(meta['agent'], 80)} / {clipped(meta['session'], 128)} ({lease_details(lease, config)})"
 
 
 WRITE_PURPOSES = ("log", "run", "highlight", "request")
 
 
+def thread_known(hub: Path, slug: str, events) -> bool:
+    return (safe_path(hub, "threads", f"{slug}.md").exists() or safe_path(hub, "claims", slug).exists()
+            or any(event.get("thread") == slug for event in events))
+
+
 def authorize_thread_write(hub: Path, slug: str, who: dict, purpose: str):
-    """The one place that decides whether this session may write to a thread. Caller holds the hub lock."""
+    """The one place that decides whether this session may write to a thread. Caller holds the hub lock.
+    No claim is needed: a write is refused only while ANOTHER session holds a live lease on the thread,
+    and a request is never refused by a lease. Returns this session's lease metadata, or None."""
     if purpose not in WRITE_PURPOSES:
         raise RmemError(f"unknown thread-write purpose {purpose!r}")
-    return require_claim(hub, slug, who)
+    events = list(events_locked(hub))
+    consistency_preflight(hub, events=events, who=who)
+    if purpose == "request":
+        return None
+    meta, problem = load_claim(hub, slug)
+    if meta is None:
+        if not thread_known(hub, slug, events):
+            raise RmemError(f"thread '{slug}' does not exist (no threads/{slug}.md and no ledger events); check the slug, "
+                            f"or create it with `rmem claim {slug}` and release it if you need no lease")
+        return None
+    if problem:
+        raise RmemError(f"thread '{slug}': {problem}; run `rmem check`, then recover it with "
+                        f"`rmem claim {slug} --force --reason TEXT`")
+    if same_owner(meta, who):
+        return meta
+    config = config_report(hub)[0]
+    lease = lease_status(meta, events, config)
+    if lease["live"]:
+        raise RmemError(f"thread '{slug}' belongs to session {clipped(meta['session'])} ({clipped(meta['agent'], 80)}) "
+                        f"under a live lease: {lease_details(lease, config)}. Write to another thread, send that session a request, "
+                        f"or wait with `rmem claim {slug} --wait SECONDS`")
+    return None
 
 
 def describe_owner(ctx, slug: str) -> str:
-    """Ownership text for the status thread list."""
+    """Ownership text for the status thread list; also takes '@NAME' resource keys."""
     try:
         meta, problem = load_claim(ctx.hub, slug)
     except RmemError as exc:
@@ -753,7 +838,21 @@ def describe_owner(ctx, slug: str) -> str:
         return "free"
     if problem:
         return "INVALID: " + problem
-    return f"{meta['agent']} / {meta['session']} since {display_time(meta['ts'], ctx.config)}"
+    config = getattr(ctx, "config", None) or rmem_config.defaults()
+    activity = getattr(ctx, "lease_activity", None)
+    if activity is None:
+        activity = session_activity(getattr(ctx, "events", None) or [])
+        try:
+            ctx.lease_activity = activity  # WHY: status asks once per thread; scan the ledger once.
+        except AttributeError:
+            pass
+    lease = lease_status(meta, (), config, activity)
+    text = (f"{meta['agent']} / {meta['session']} since {display_time(meta['ts'], config)} · last activity "
+            f"{display_time(lease['last_activity'].isoformat(), config)} · lease {lease['ttl_hours']:g}h")
+    if not lease["live"]:
+        age = (dt.datetime.now(dt.timezone.utc) - lease["expires_at"]).total_seconds() / 3600
+        text += f" (expired {hours_text(age)} ago; takeover with --takeover --reason)"
+    return text
 
 
 def thread_visible(ctx, slug: str) -> bool:
@@ -763,22 +862,14 @@ def thread_visible(ctx, slug: str) -> bool:
 
 def consistency_snapshot(hub: Path, events=None):
     events = list(events_locked(hub)) if events is None else events
-    disk = {}
-    for directory in claim_directories(hub):
-        if directory.name == ".gitkeep":
-            continue
-        try:
-            identifier(directory.name)
-            metadata, problem = load_claim(hub, directory.name)
-        except (RmemError, argparse.ArgumentTypeError) as error:
-            metadata, problem = None, str(error)
-        disk[directory.name] = {"metadata": metadata, "problem": problem}
+    disk = {key: {"metadata": metadata, "problem": problem} for key, metadata, problem in lease_entries(hub)}
     return claim_issues(events, disk), ownership_history(events)
 
 
-def consistency_preflight(hub: Path, recovery=False):
-    """Caller holds hub lock. Force recovery only bypasses claim mismatches."""
-    events = list(events_locked(hub))
+def consistency_preflight(hub: Path, recovery=False, events=None, who=None):
+    """Caller holds hub lock. Force recovery only bypasses claim mismatches. With `who`, a session
+    bound to another conversation (a probable fork) is refused before any side effect."""
+    events = list(events_locked(hub)) if events is None else events
     identities = set()
     for event in events:
         if event["kind"] == "CORRUPT":
@@ -787,6 +878,9 @@ def consistency_preflight(hub: Path, recovery=False):
             if event["event_id"] in identities:
                 raise RmemError("duplicate ledger event_id; run check before mutation")
             identities.add(event["event_id"])
+    fork = identity.current_fork(events, who.get("session")) if who else ""
+    if fork:
+        raise RmemError(fork)
     issues, states = consistency_snapshot(hub, events)
     if issues and not recovery:
         first = issues[0]
@@ -802,17 +896,20 @@ def recovery_metadata(issues, states, slug):
 
 
 def force_reason(a):
-    if a.force and not a.reason:
-        raise RmemError("--force requires --reason describing the explicit recovery decision")
+    takeover = getattr(a, "takeover", False)
+    if a.force and takeover:
+        raise RmemError("use either --takeover (an expired lease) or --force (an inspected recovery), not both")
+    if (a.force or takeover) and not a.reason:
+        raise RmemError(("--force" if a.force else "--takeover") + " requires --reason describing the decision")
     if a.reason:
         one_line(a.reason, "reason")
-    if a.reason and not a.force:
-        raise RmemError("--reason is only used with --force")
+    if a.reason and not (a.force or takeover):
+        raise RmemError("--reason is only used with --force or --takeover")
 
 
-def active_runs(hub: Path, slug: str) -> set:
+def active_runs(hub: Path, slug: str, events=None) -> set:
     active = set()
-    for event in events_locked(hub):
+    for event in events_locked(hub) if events is None else events:
         if event.get("thread") != slug or not event.get("run_id"):
             continue
         if event["kind"] == "run_started":
@@ -839,69 +936,173 @@ THREAD_TEMPLATE = """# Thread: {slug}
 ## Dead ends
 (What was tried and why it failed.)
 """
+WAIT_POLL_SECONDS = 0.5
+
+
+def lease_hours(value: str) -> float:
+    try:
+        hours = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a number of hours, such as 2 or 0.5") from exc
+    if not (math.isfinite(hours) and 0 < hours <= 8760):
+        raise argparse.ArgumentTypeError("expected a number of hours greater than 0 and at most 8760")
+    return hours
+
+
+def wait_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a number of seconds, such as 600") from exc
+    if not (math.isfinite(seconds) and 0 <= seconds <= 86400):
+        raise argparse.ArgumentTypeError("expected a number of seconds from 0 to 86400")
+    return seconds
+
+
+def lease_target(a):
+    """(key, thread slug or None, resource name or None) for `claim|release [SLUG] [--resource NAME]`."""
+    if bool(a.slug) == bool(a.resource):
+        raise RmemError("name one thread SLUG or one --resource NAME")
+    return (a.slug, a.slug, None) if a.slug else (RESOURCE_PREFIX + a.resource, None, a.resource)
+
+
+def claim_locked(hub: Path, who: dict, a, key: str, config: dict):
+    """One claim attempt under the hub lock. Returns the success message, or (metadata, lease)
+    while another session holds a live lease that --wait may outlast."""
+    slug, resource = (None, key[len(RESOURCE_PREFIX):]) if key.startswith(RESOURCE_PREFIX) else (key, None)
+    label = lease_label(key)
+    events = list(events_locked(hub))
+    issues, states = consistency_preflight(hub, recovery=a.force, events=events, who=who)
+    directory = safe_path(hub, "claims", key)
+    previous, problem = load_claim(hub, key)
+    ttl, takeover = a.ttl, None
+    if previous is not None or directory.exists():
+        lease = lease_status(previous, events, config) if previous and not problem else None
+        if lease and same_owner(previous, who) and not a.force:
+            ttl = ttl or lease["ttl_hours"]
+            if lease["live"] and ttl == lease["ttl_hours"]:
+                return (f"already held by this session: {label} (lease {ttl:g}h, last activity "
+                        f"{display_time(lease['last_activity'].isoformat(), config)})")
+            # An expired lease or a new --ttl is renewed below with a new claim event by the same owner.
+        elif not a.force:
+            if lease is None:
+                raise RmemError(f"{label} is claimed: {problem}; run `rmem check`, then recover it with "
+                                f"`rmem claim {lease_argument(key)} --force --reason TEXT`")
+            if lease["live"]:
+                if a.takeover and not a.wait:
+                    raise RmemError(f"{label} is held by {lease_holder(previous, lease, config)}; --takeover applies "
+                                    "only to an expired lease. Wait with --wait SECONDS, or use --force --reason after "
+                                    "confirming with that session or the user that it stopped")
+                return previous, lease
+            if not a.takeover:
+                raise RmemError(f"{label} is held by {lease_holder(previous, lease, config)}. After checking that "
+                                f"session's jobs, take it over with `rmem claim {lease_argument(key)} --takeover --reason TEXT`")
+            if slug and active_runs(hub, slug, events):
+                raise RmemError(f"{label} has an unfinished run; verify the process or job, then recover with --force --reason")
+            takeover = lease
+    ttl = ttl or config["leases"]["default_ttl_hours"]
+    thread = safe_path(hub, "threads", f"{slug}.md") if slug else None
+    if not directory.exists():
+        directory.mkdir()
+    if thread and not thread.exists():
+        atomic_write(thread, THREAD_TEMPLATE.format(slug=slug))
+    event = {**who, "kind": "claim", **({"thread": slug} if slug else {"resource": resource}), "note": a.note,
+             "claim_metadata_version": 1, "lease_ttl_hours": ttl}
+    if a.force:
+        event.update(previous_owner=previous, previous_owner_problem=problem, reason=a.reason,
+                     consistency_recovery=recovery_metadata(issues, states, key))
+    elif takeover:
+        # previous_owner + reason make research_consistency treat this like a forced recovery.
+        event.update(previous_owner=previous, reason=a.reason, takeover=True,
+                     previous_last_activity=takeover["last_activity"].isoformat(),
+                     previous_lease_expired_at=takeover["expires_at"].isoformat())
+    recorded = append_locked(hub, event)
+    metadata = {**who, "ts": recorded["ts"], "host": socket.gethostname(), "pid": os.getpid(),
+                "note": a.note or "", "claim_event_id": recorded["event_id"], "lease_ttl_hours": ttl}
+    atomic_write(safe_path(hub, "claims", key, "meta.json"), json.dumps(metadata, ensure_ascii=False) + "\n")
+    verb = "took over" if takeover else "claimed"
+    where = f" → {thread}" if thread else " (outside the hub)"
+    return f"{verb} {label} for session {who['session']} (lease {ttl:g}h, renewed by any event of this session){where}"
+
+
+def wait_for_lease_change(hub: Path, key: str, meta: dict, lease: dict, seconds: float) -> None:
+    """Sleep until claims/<key>/meta.json changes, the lease may have expired, or the time is up.
+    Only the small claim file is polled, without the hub lock; the ledger is read again afterwards."""
+    deadline = time.monotonic() + seconds
+    anchor = (meta.get("claim_event_id"), meta.get("ts"))
+    while time.monotonic() < deadline and dt.datetime.now(dt.timezone.utc) <= lease["expires_at"]:
+        try:
+            with open_regular(safe_path(hub, "claims", key, "meta.json"), os.O_RDONLY, "r") as stream:
+                current = json.loads(stream.read(8193))
+        except (OSError, ValueError, RmemError):
+            return
+        if not isinstance(current, dict) or (current.get("claim_event_id"), current.get("ts")) != anchor:
+            return
+        time.sleep(max(0.0, min(WAIT_POLL_SECONDS, deadline - time.monotonic())))
 
 
 def cmd_claim(a):
     hub, who = find_hub(), actor(a, required=True)
+    key = lease_target(a)[0]
     force_reason(a)
     if a.note is not None:
         one_line(a.note, "note")
-    with hub_lock(hub):
-        issues, states = consistency_preflight(hub, recovery=a.force)
-        directory = safe_path(hub, "claims", a.slug)
-        previous, problem = load_claim(hub, a.slug)
-        if previous is not None or directory.exists():
-            if not problem and (previous["session"], previous["agent"]) == (who["session"], who["agent"]) and not a.force:
-                print(f"already held by this session: {a.slug}")
-                return 0
-            if not a.force:
-                raise RmemError(f"thread '{a.slug}' is claimed: {problem or previous['session']}; choose another thread")
-        thread = safe_path(hub, "threads", f"{a.slug}.md")
-        if not directory.exists():
-            directory.mkdir()
-        if not thread.exists():
-            atomic_write(thread, THREAD_TEMPLATE.format(slug=a.slug))
-        event = {**who, "kind": "claim", "thread": a.slug, "note": a.note, "claim_metadata_version": 1}
-        if a.force:
-            event.update(previous_owner=previous, previous_owner_problem=problem, reason=a.reason,
-                         consistency_recovery=recovery_metadata(issues, states, a.slug))
-        recorded = append_locked(hub, event)
-        metadata = {**who, "ts": recorded["ts"], "host": socket.gethostname(), "pid": os.getpid(),
-                    "note": a.note or "", "claim_event_id": recorded["event_id"]}
-        atomic_write(safe_path(hub, "claims", a.slug, "meta.json"), json.dumps(metadata, ensure_ascii=False) + "\n")
-    print(f"claimed {a.slug} for session {who['session']} → {thread}")
-    return 0
+    if a.force and a.wait:
+        raise RmemError("--wait does not combine with --force; an inspected recovery does not wait")
+    config = load_config(hub)
+    started = time.monotonic()
+    while True:
+        with hub_lock(hub):
+            outcome = claim_locked(hub, who, a, key, config)
+        if isinstance(outcome, str):
+            print(outcome)
+            return 0
+        meta, lease = outcome
+        remaining = (a.wait or 0) - (time.monotonic() - started)
+        if remaining <= 0:
+            waited = f" after waiting {a.wait:g} s" if a.wait else ""
+            raise RmemError(f"{lease_label(key)} is held by {lease_holder(meta, lease, config)}{waited}. Choose another "
+                            f"thread, wait with `rmem claim {lease_argument(key)} --wait SECONDS`, or send that session a request")
+        wait_for_lease_change(hub, key, meta, lease, remaining)
 
 
 def cmd_release(a):
     hub, who = find_hub(), actor(a, required=True)
+    key, slug, resource = lease_target(a)
+    label = lease_label(key)
     force_reason(a)
     if a.note is not None:
         one_line(a.note, "note")
     with hub_lock(hub):
-        issues, states = consistency_preflight(hub, recovery=a.force)
-        directory = safe_path(hub, "claims", a.slug)
+        events = list(events_locked(hub))
+        issues, states = consistency_preflight(hub, recovery=a.force, events=events, who=who)
+        directory = safe_path(hub, "claims", key)
         missing = not directory.exists()
-        if not directory.is_dir() and not (missing and a.force and states.get(a.slug, {}).get("active_claim")):
-            raise RmemError(f"no claim on '{a.slug}'")
-        previous, problem = load_claim(hub, a.slug)
+        if not directory.is_dir() and not (missing and a.force and states.get(key, {}).get("active_claim")):
+            raise RmemError(f"no lease on {label}")
+        previous, problem = load_claim(hub, key)
         if not a.force:
-            require_claim(hub, a.slug, who)
-            if active_runs(hub, a.slug):
+            if problem:
+                raise RmemError(f"{label}: {problem}; run `rmem check`, then recover it with "
+                                f"`rmem release {lease_argument(key)} --force --reason TEXT`")
+            if not same_owner(previous, who):
+                raise RmemError(f"{label} belongs to session {clipped(previous['session'])}, not this session; "
+                                f"an expired lease can be taken over with `rmem claim {lease_argument(key)} --takeover --reason TEXT`")
+            if slug and active_runs(hub, slug, events):
                 raise RmemError("thread has an unfinished run; keep the claim, or use explicit recovery after checking the process")
         unexpected = [p.name for p in directory.iterdir() if p.name != "meta.json"] if not missing else []
         if unexpected:
             raise RmemError(f"refusing to delete unexpected claim contents: {clipped(unexpected)}")
-        meta = safe_path(hub, "claims", a.slug, "meta.json")
-        event = {**who, "kind": "release", "thread": a.slug, "note": a.note}
+        meta = safe_path(hub, "claims", key, "meta.json")
+        event = {**who, "kind": "release", **({"thread": slug} if slug else {"resource": resource}), "note": a.note}
         if a.force:
             event.update(previous_owner=previous, previous_owner_problem=problem, reason=a.reason,
-                         consistency_recovery=recovery_metadata(issues, states, a.slug))
+                         consistency_recovery=recovery_metadata(issues, states, key))
         append_locked(hub, event)
         meta.unlink(missing_ok=True)
         if not missing:
             directory.rmdir()
-    print(f"released {a.slug}")
+    print(f"released {label}")
     return 0
 
 
@@ -1178,7 +1379,7 @@ def import_fingerprint(event: dict) -> str:
 def build_log_event(a, who: dict) -> dict:
     """Validate the arguments and assemble the event; no hub lock, no ledger access."""
     if a.record and not a.thread:
-        raise RmemError("--record requires --thread and that session's claim")
+        raise RmemError("--record requires --thread")
     source_paths = list(a.source or [])
     if a.record:
         source_paths.append(a.record)
@@ -1260,7 +1461,7 @@ def cmd_note(a):
     # WHY: events are stored in UTC, so journal days follow the UTC date too.
     name = f"{dt.datetime.now(dt.timezone.utc).date().isoformat()}-{who['agent']}-{who['session']}.md"
     with hub_lock(hub):
-        consistency_preflight(hub)
+        consistency_preflight(hub, who=who)
         path = safe_path(hub, "journal", name)
         with open_regular(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, "a") as stream:
             stream.write(f"- {now()} {a.text}\n")
@@ -1466,19 +1667,17 @@ def cmd_check(a):
                                "caps are alarms, not targets, so never delete spaces or compress wording")
                 except RmemError as exc:
                     problem(str(exc))
-            stale_hours = config["leases"]["default_ttl_hours"]
-            for directory in claim_directories(hub):
-                if directory.name == ".gitkeep":
+            # An expired lease is a warning: integrity problems fail, and inactivity is not corruption.
+            activity = session_activity(events)
+            for key, meta, error in lease_entries(hub):
+                if error:
+                    problem(f"claim '{key}': {error}")
                     continue
-                try:
-                    identifier(directory.name)
-                    meta, error = load_claim(hub, directory.name)
-                    if error:
-                        problem(f"claim '{directory.name}': {error}")
-                    elif (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(meta["ts"])).total_seconds() > stale_hours * 3600:
-                        problem(f"claim '{directory.name}' is older than {stale_hours:g}h; check its owner and jobs")
-                except (RmemError, argparse.ArgumentTypeError) as exc:
-                    problem(str(exc))
+                lease = lease_status(meta, events, config, activity)
+                if not lease["live"]:
+                    report("warn", f"lease on {lease_label(key)} held by {lease_holder(meta, lease, config)}; the owner "
+                           f"can release it, or after checking its jobs another session can take it over with "
+                           f"`rmem claim {lease_argument(key)} --takeover --reason TEXT`")
             manifest, manifest_problem = read_manifest(hub)
             if manifest_problem == "missing":
                 report("info", f"no {MANIFEST_NAME}: this hub was installed before 0.4.0, so local changes "
@@ -1585,7 +1784,9 @@ def cmd_link(a):
         block = (f"{BLOCK_START}\n## Shared research memory (rmem)\n"
                  f"The memory hub is `{relative}`, relative to this project directory.\n"
                  f"From this directory, run `{executable} status`, then read `{relative}/AGENTS.md`.\n"
-                 "Use a unique RMEM_SESSION for each working session and follow the shared protocol.\n"
+                 "Identity: pass `--session ID` on every call (exported variables do not persist between tool calls),\n"
+                 "or omit it inside Claude Code or Codex so rmem derives the session from the conversation.\n"
+                 f"After a fork, run `{executable} session start --parent OLD-SESSION`; `{executable} whoami` shows the identity in use.\n"
                  "Use the project's metadata index to select the relevant short thread first.\n"
                  f"Then use `{executable} catalog --query TOPIC` and `show EXACT_ID` before opening exact cited evidence.\n"
                  "Keep one canonical writable hub; a code worktree or remote worker is not a second memory authority.\n"
@@ -1609,9 +1810,9 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "findings/README.md", "RECORDS.md", "RECORD_TEMPLATE.json", "HIGHLIGHTS.md",
              "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", "INDEXED_READING.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
-             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md")
+             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md", "HANDOFF.md")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
-               "research_consistency.py", "context_reader.py", "rmem_config.py")
+               "research_consistency.py", "context_reader.py", "rmem_config.py", "research_identity.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
                 (None, "__pycache__/"))
@@ -1929,7 +2130,7 @@ def build_parser():
     p = commands.add_parser("highlight", help="immutable milestone/version/finding/correction snapshots")
     highlight_commands = p.add_subparsers(dest="highlight_command", required=True)
     p.rmem_choices = highlight_commands.choices
-    h = highlight_commands.add_parser("create", help="copy selected small repository files; requires project-state claim")
+    h = highlight_commands.add_parser("create", help="copy selected small repository files; refused while another session holds a live project-state lease")
     h.add_argument("spec", help="JSON specification following HIGHLIGHT_TEMPLATE.json")
     h.set_defaults(fn=cmd_highlight)
     h = highlight_commands.add_parser("list", help="bounded time or literal-text lookup")
@@ -1945,12 +2146,20 @@ def build_parser():
         if name == "restore":
             h.add_argument("--destination", required=True, help="new or empty directory outside live repository and control directories")
         h.set_defaults(fn=cmd_highlight)
-    for name, function in (("claim", cmd_claim), ("release", cmd_release)):
-        p = commands.add_parser(name, help=f"{name} a thread for this working session")
-        p.add_argument("slug", type=identifier)
+    for name, function, text in (("claim", cmd_claim, "take a lease on a thread (or --resource) for this working session"),
+                                 ("release", cmd_release, "release this session's lease on a thread (or --resource)")):
+        p = commands.add_parser(name, help=text)
+        p.add_argument("slug", nargs="?", type=identifier, help="thread slug")
+        p.add_argument("--resource", type=identifier, help="lease something outside the hub, such as a shared document section")
         p.add_argument("--note")
-        p.add_argument("--force", action="store_true")
+        p.add_argument("--force", action="store_true", help="inspected recovery of a live, invalid or inconsistent claim; needs --reason")
         p.add_argument("--reason")
+        if name == "claim":
+            p.add_argument("--ttl", type=lease_hours, metavar="HOURS",
+                           help="hours the lease stays live after this session's latest ledger event (default leases.default_ttl_hours)")
+            p.add_argument("--wait", type=wait_seconds, metavar="SECONDS",
+                           help="wait up to SECONDS for another session's live lease to be released or expire")
+            p.add_argument("--takeover", action="store_true", help="take over an expired lease; needs --reason")
         p.set_defaults(fn=function)
     p = commands.add_parser("log", help="append one evidence-backed event")
     p.add_argument("--kind", default="exp", choices=("exp", "decision", "finding", "todo", "import"))
@@ -1963,7 +2172,7 @@ def build_parser():
     p.add_argument("--where")
     p.add_argument("--note")
     p.add_argument("--source", action="append", help="local evidence file to hash; repeatable")
-    p.add_argument("--record", help="validated structured research record JSON; requires a thread claim")
+    p.add_argument("--record", help="validated structured research record JSON; requires --thread")
     p.add_argument("--source-id")
     p.add_argument("--source-namespace")
     p.add_argument("--event-time", help="original ISO 8601 event time with timezone; ts remains ingestion time")
@@ -2050,7 +2259,8 @@ core = SimpleNamespace(
     consistency_preflight=consistency_preflight, authorize_thread_write=authorize_thread_write,
     describe_owner=describe_owner, thread_visible=thread_visible, run_git=run_git,
     provenance=provenance, source_records=source_records, kit_root=kit_root, kit_version=kit_version,
-    add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub)
+    add_identity_options=add_identity_options, file_sha256=file_sha256, discover_hub=discover_hub,
+    load_claim=load_claim, lease_entries=lease_entries, lease_status=lease_status, held_leases=held_leases)
 
 
 if __name__ == "__main__":

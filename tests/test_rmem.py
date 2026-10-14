@@ -19,7 +19,7 @@ class RmemTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="rmem-test-")
         self.root = Path(self.tmp.name).resolve()
         self.hub = self.root / "hub"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("RMEM_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("RMEM_", "CODEX_", "CLAUDE"))}
         self.env["RMEM_HUB"] = str(self.hub)
         self.env["RMEM_SESSION"] = "session-a"
         self.env["RMEM_AGENT"] = "codex"
@@ -138,7 +138,7 @@ class RmemTests(unittest.TestCase):
         self.call("log", "--note", "do not write", ok=False)
         self.assertEqual((victim / "keep").read_text(), "keep me")
 
-    def test_thread_logs_and_runs_require_owner(self):
+    def test_thread_logs_and_runs_are_refused_under_another_live_lease(self):
         self.claim()
         other = {**self.env, "RMEM_SESSION": "session-b"}
         self.call("log", "--thread", "alpha", "--note", "bad", env=other, ok=False)

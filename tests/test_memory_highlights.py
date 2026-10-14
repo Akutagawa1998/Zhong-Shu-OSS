@@ -88,16 +88,19 @@ class MemoryHighlightsTests(unittest.TestCase):
             self.assertTrue((self.hub / name).is_file(), name)
         self.assertEqual(self.view("highlight", "list")["rows"], [])
 
-    def test_creation_requires_matching_project_state_claim_atomically(self):
+    def test_creation_follows_the_project_state_lease_atomically(self):
         before = self.ledger_bytes()
-        self.capture(succeeds=False)
+        self.capture(succeeds=False)  # no project-state thread exists yet
         self.assertEqual(self.ledger_bytes(), before)
         self.claim()
         before = self.ledger_bytes()
-        self.capture(succeeds=False, session="wrong-owner")
+        self.capture(succeeds=False, session="wrong-owner")  # another session's live lease
         self.assertEqual(self.ledger_bytes(), before)
         receipt = self.capture()
         self.assertEqual(uuid.UUID(receipt["id"][3:]).version, 4)
+        # Since 0.4.0 no claim is needed once nobody else holds a live lease.
+        self.run_cli("release", "project-state")
+        self.assertEqual(uuid.UUID(self.capture(session="later-session")["id"][3:]).version, 4)
 
     def test_copy_preserves_bytes_identity_git_state_and_ledger_cutoff(self):
         self.claim()
