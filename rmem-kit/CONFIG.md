@@ -77,6 +77,13 @@ are described by the feature that uses them.
 |---|---|---|
 | `staleness.events_after_edit` | 20 | ledger events about a thread after its file last changed before it counts as stale (at least 1) |
 
+Read by `rmem check` (`bin/research_lifecycle.py`): an active thread with more
+events than this since its last change gets a `warn:` line. The last change is
+the last Git commit that touched the file when the hub is in Git and the file has
+no uncommitted changes, otherwise its modification time. Claim, release and
+lifecycle events do not count; sealed and archived threads are skipped. See
+[LIFECYCLE.md](LIFECYCLE.md).
+
 ## `git`
 
 | Key | Default | Meaning |

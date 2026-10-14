@@ -204,6 +204,29 @@ warns about each locally changed kit file, and notes when a hub has no manifest
 because it was installed before 0.4.0. Keep project changes in `hub-config.json`
 or `bin/plugins/` so kit files stay replaceable.
 
+## Thread lifecycle
+
+Finished, long or outdated threads have commands instead of hand rewrites; see
+[LIFECYCLE.md](LIFECYCLE.md). `thread seal SLUG --summary TEXT` hides a finished
+thread from `status` (`status --all` lists it; `thread reopen SLUG` undoes it).
+`thread archive SLUG --summary TEXT --apply` keeps the thread's exact bytes under
+`history/threads/` and leaves a pointer page; `thread roll SLUG --keep N --apply`
+keeps the last N paragraph blocks of each section and archives the rest. Without
+`--apply` both are dry runs. `check` warns when many ledger events about a thread
+follow its last edit (`staleness.events_after_edit`). Artifact routes follow
+registered multi-hop moves (A → B → C) with cycle detection.
+
+## Upgrade an installed hub
+
+`rmem upgrade --from /path/to/Zhong-Shu/rmem-kit` (run with the new kit's own
+`bin/rmem`) is a dry run that classifies every kit file: unchanged since install
+and changed in the kit (update), new (add), locally modified (conflict, never
+overwritten). `--apply` copies the updates, creates `bin/plugins/` and a missing
+`hub-config.json`, rewrites `.kit-manifest.json` and records a `kit_upgraded`
+event; it never touches STATE, MAP, the ledger, threads, findings or other
+project data. Hubs installed before 0.4.0 are recognized through the hashes of
+released kit versions in `KIT_HISTORY.json`. See [UPGRADE.md](UPGRADE.md).
+
 ## Configuration
 
 Caps, the display time zone and settings for later features live in the
