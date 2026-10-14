@@ -24,10 +24,14 @@ See [RECORDS.md](RECORDS.md) for structured updates and source-location recovery
 If no hub exists, inventory the project before initialization
 or importing history. For existing projects use [BOOTSTRAP.md](BOOTSTRAP.md).
 
-Use one stable, unique session identity for each agent conversation. Acquire the
-thread claim before changing its plan or running an experiment; preserve that
-identity across tool calls. Follow [AGENTS.md](AGENTS.md) for shared-file ownership,
-bounded evidence retrieval, and a handoff another agent can recover.
+Use one stable, unique session identity for each agent conversation: pass the
+same `--session` on every call, or omit it inside Claude Code or Codex so rmem
+derives it from the conversation. A forked conversation starts its own session
+with `rmem session start --parent OLD`. Take a thread lease (`rmem claim`) while
+you change its plan or run a stretch of experiments; logging needs no claim but is
+refused while another session holds a live lease. Follow [AGENTS.md](AGENTS.md)
+and [HANDOFF.md](HANDOFF.md) for shared-file ownership, leases, bounded evidence
+retrieval, and a handoff another agent can recover.
 
 Claim files must agree with append-ordered ledger history; ordinary writes check
 this before proceeding. After stash/checkout/restore, inspect owner/jobs and the
@@ -54,13 +58,14 @@ host hold, or creates a second heartbeat. Consult that project's controller only
 when research execution is authorized.
 
 For new training, inference, or result updates, fill `RECORD_TEMPLATE.json` and
-use `log --thread SLUG --record FILE` under the thread claim. Preserve original
+use `log --thread SLUG --record FILE` (refused only while another session holds
+that thread's live lease). Preserve original
 experiment IDs and append corrections; never turn planned work into completed
 counts. Distinguish UUID/append sequence from optimizer steps and reported remote
 locations from verified evidence. Keep reusable templates free of project records.
 
 Preserve a reviewed milestone or document version using the bounded highlight
-workflow in [HIGHLIGHTS.md](HIGHLIGHTS.md). Require the project-state claim, keep
+workflow in [HIGHLIGHTS.md](HIGHLIGHTS.md). Respect the project-state lease, keep
 explicit file selection and evidence caveats, and inspect later superseding links.
 Restoration creates a separate historical review artifact; it never rolls back
 current instructions, controllers, claims, permissions, or automation.

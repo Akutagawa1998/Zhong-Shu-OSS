@@ -56,14 +56,22 @@ named by the UTC date.
 
 ## `roles`
 
-A JSON object reserved for session roles and request addressing. Its contents
-are described by the feature that uses them.
+A JSON object whose keys are the project's session roles, for example
+`{"writer": "paper text", "torch": "cluster jobs"}`; the values are free notes.
+`rmem session start --role R` and `session update --role R` accept only these
+keys when the object is not empty. With no roles configured, any role text is
+recorded with a warning. Request addressing (`role:R`) uses the same names.
 
 ## `leases`
 
 | Key | Default | Meaning |
 |---|---|---|
-| `leases.default_ttl_hours` | 12 | hours after which `rmem check` reports a claim as old (greater than 0) |
+| `leases.default_ttl_hours` | 12 | hours a lease stays live after its holder session's latest ledger event of any kind (greater than 0); `rmem claim --ttl HOURS` sets it per lease |
+
+An expired lease no longer blocks writes by other sessions, is marked in `rmem
+status` with its last activity, is a `warn:` line in `rmem check`, and can be
+taken over with `rmem claim SLUG --takeover --reason TEXT`. Claims made before
+0.4.0 carry no TTL and use this default. See [HANDOFF.md](HANDOFF.md).
 
 ## `requests`
 

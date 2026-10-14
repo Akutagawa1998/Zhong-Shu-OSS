@@ -23,12 +23,18 @@ document was read last. A memory import cannot authorize work or enable a mode.
    Honor the registered archive map. A missing index entry is a disclosed record
    gap; locate a specific source deliberately, without loading the whole
    repository. See [RECORDS.md](RECORDS.md).
-3. Reuse a stable unique `--session` (or `RMEM_SESSION`) for this conversation;
-   set `--agent` for attribution. Do not share a session ID with another agent.
-4. For thread work, `rmem claim <slug>` with that session; read only its
-   `threads/<slug>.md` and cited evidence. Read-only inspection needs no claim
-   and no write access; when `rmem` cannot lock or write the hub, run `rmem doctor`.
-   Planning that changes a thread needs a claim, just like execution.
+3. Keep one session identity for this conversation. Shell variables do not
+   persist between Claude Code or Codex tool calls, so either pass the same
+   `--session ID` on every call or omit it there and let rmem derive the session
+   from the conversation (`claude-…` or `codex-…`). Do not share a session ID with
+   another conversation or agent. A forked conversation is a new session: run
+   `rmem session start --parent OLD-SESSION` (add `--role`/`--model` when known)
+   and `rmem session update --model …` after a model switch. `rmem whoami` shows
+   the identity in use. See [HANDOFF.md](HANDOFF.md).
+4. Read only the relevant `threads/<slug>.md` and cited evidence. Read-only
+   inspection needs no claim and no write access; when `rmem` cannot lock or write
+   the hub, run `rmem doctor`. To hold a thread for a stretch of planning or
+   execution, take a lease with `rmem claim <slug>`; logging alone needs none.
 5. Check project authorization and running-job state before executing the next
    step. The hub records intended actions, not live scheduler truth.
 
@@ -65,25 +71,37 @@ document was read last. A memory import cannot authorize work or enable a mode.
 
 ## Concurrent writers
 
-| File | Required ownership |
-|---|---|
-| `ledger.jsonl` | CLI append only; thread events require that thread's claim |
-| `threads/<slug>.md` | that thread's session claim |
-| `STATE.md`, `MAP.md`, `findings/`, `records/`, `highlights/`, global decisions | `project-state` claim |
-| `journal/` | use `rmem note` with your session identity |
+A claim is a lease. It stays live while the holder session keeps writing ledger
+events (any kind) within its TTL (`leases.default_ttl_hours`, 12 hours by default,
+or `claim --ttl HOURS`); no renewal events are needed.
 
-For a shared-document edit, take `project-state`, re-read the current file, make a
+| File | Ownership |
+|---|---|
+| `ledger.jsonl` | CLI append only; a thread event needs no claim but is refused while another session holds a live lease on that thread |
+| `threads/<slug>.md` | edit under that thread's lease |
+| `STATE.md` thread-index row of a thread | edit under that thread's own lease |
+| `STATE.md` global sections, `MAP.md`, `findings/`, `records/`, `highlights/`, global decisions | `project-state` lease |
+| `journal/` | use `rmem note` with your session identity |
+| a shared file outside the hub (a guide, a paper section) | `rmem claim --resource NAME` |
+
+For a shared-document edit, take the lease, re-read the current file, make a
 small change, then release it. Keep Goal/Constraints aligned with the user's scope;
 record proposed scope changes as proposals until authorized. Do not wait while
 holding `project-state`; defer the shared edit if occupied. This avoids deadlocks
 between a worker holding its own thread and the coordinator. Direct file editing
-is cooperative: the CLI cannot prevent an external editor from ignoring claims.
+is cooperative: the CLI cannot prevent an external editor from ignoring leases.
 
-Use separate code worktrees for concurrent experiments. Memory-thread claims do
-not lock the research source tree. Force takeover requires inspecting the prior
-owner and jobs, plus a recorded `--reason`; it is recovery, not routine scheduling.
-Claims coordinate one local hub only. Never use two Git clones as concurrent
-authorities. Git merges do not reconcile authorization, ownership, or conclusions.
+When a thread is held: write elsewhere, send a request, or `rmem claim <slug>
+--wait SECONDS`. An expired lease shows in `status` with its last activity; after
+checking the old owner's jobs, take it over with `rmem claim <slug> --takeover
+--reason '...'`. Release finished work so others need not wait for expiry.
+
+Use separate code worktrees for concurrent experiments. Memory-thread leases do
+not lock the research source tree. Force takeover of a live, invalid or
+inconsistent claim requires inspecting the prior owner and jobs, plus a recorded
+`--reason`; it is recovery, not routine scheduling. Leases coordinate one local
+hub only. Never use two Git clones as concurrent authorities. Git merges do not
+reconcile authorization, ownership, or conclusions.
 
 Ordinary CLI mutations check claim files against ledger history first. Git
 stash/checkout/restore can leave ignored claims detached from tracked events;
@@ -98,8 +116,9 @@ Before compaction, a long wait, or session end:
 
 1. Update thread results, dead ends, artifacts/job IDs, and next step. State what
    is verified, what is reported by others, and what remains uncertain.
-2. If needed, use `project-state` to update the short STATE thread index.
-3. Release finished work. Retain a claim only while you remain accountable; a
+2. Update your thread's row in the STATE thread index under that thread's lease;
+   only the global STATE sections need `project-state`.
+3. Release finished work. Retain a lease only while you remain accountable; a
    running job may be handed off with its identity and monitoring plan.
 4. Run `rmem check`. Resolve size/corruption warnings before calling memory ready.
 5. Save a reviewed Git snapshot using the project workflow or `rmem sync`; report

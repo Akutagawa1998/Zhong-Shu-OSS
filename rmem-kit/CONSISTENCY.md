@@ -13,6 +13,14 @@ event ID; old session-bearing claims remain compatible without that added field.
 Closed legacy ownership history remains readable. Active legacy claims without
 session identity require an explicit recovery decision.
 
+Claims are leases (see [HANDOFF.md](HANDOFF.md)). An expired lease is a `warn:`
+line, not a failure: inactivity is not an integrity problem. A `claim --takeover
+--reason` of an expired lease records `previous_owner` and `reason`, so this
+check treats it exactly like a forced claim. Resource leases (`claim --resource
+NAME`) are stored in `claims/@NAME/`, their events carry `resource` instead of
+`thread`, and they are compared with the ledger in the same way; issues name them
+as `@NAME`.
+
 A normal release does not clear an earlier unrecorded ownership change. The
 problem remains visible after the thread closes until a forced recovery records
 the decision. When such a closed history has no claim file, explicitly claim
