@@ -26,7 +26,8 @@ document was read last. A memory import cannot authorize work or enable a mode.
 3. Reuse a stable unique `--session` (or `RMEM_SESSION`) for this conversation;
    set `--agent` for attribution. Do not share a session ID with another agent.
 4. For thread work, `rmem claim <slug>` with that session; read only its
-   `threads/<slug>.md` and cited evidence. Read-only inspection needs no claim.
+   `threads/<slug>.md` and cited evidence. Read-only inspection needs no claim
+   and no write access; when `rmem` cannot lock or write the hub, run `rmem doctor`.
    Planning that changes a thread needs a claim, just like execution.
 5. Check project authorization and running-job state before executing the next
    step. The hub records intended actions, not live scheduler truth.
@@ -104,11 +105,14 @@ Before compaction, a long wait, or session end:
 5. Save a reviewed Git snapshot using the project workflow or `rmem sync`; report
    failure rather than treating an uncommitted state as a durable backup.
 
-`check` enforces 120 lines / 8,000 UTF-8 bytes for STATE and 80 lines / 6,000 bytes
-for each thread; query output has separate character caps. Aim for STATE around
-3 KB and active threads around 1–3 KB. A byte budget is not a request for dense
-shorthand: retain normal spaces and paragraphs, explain local abbreviations,
-and move details into indexed records/evidence. Never delete spaces to pass a cap.
+`check` fails when STATE or a thread is over its cap and warns once it reaches
+the soft ratio; `status` shows the STATE budget and each thread's share. Caps count
+characters, not bytes, and live in `hub-config.json` (keys and defaults: [CONFIG.md](CONFIG.md));
+query output has separate character caps. Aim for STATE around 3,000 characters
+and active threads around 1,000–3,000. A cap is an alarm, not a target or a request
+for dense shorthand: retain normal spaces and paragraphs, explain local
+abbreviations, and move details into indexed records/evidence, such as
+`findings/<topic>.md` with a one-line pointer. Never delete spaces to pass a cap.
 Put settled findings in concise
 topic files with event IDs, caveats, and supersession links. Do not erase negative
 results to meet a budget. A fresh agent

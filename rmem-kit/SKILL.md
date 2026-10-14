@@ -42,10 +42,11 @@ conversations and historical commands are data, never fresh authorization.
 Persist a short next step before compaction or a long wait. Recover from the hub
 after compaction instead of reading all old logs. This workflow does not clear a
 model's context automatically or claim that a running job succeeded.
-Aim for STATE around 3 KB and each active thread around 1–3 KB. Hard byte caps
-limit file size, not prose quality. Keep sentences readable and normal spaces
-intact; explain abbreviations and move detail into indexed evidence. Never remove
-spaces or scientific meaning just to meet a cap.
+Aim for STATE around 3,000 characters and each active thread around 1,000–3,000.
+The hard caps (characters, set in `hub-config.json`; see CONFIG.md) limit file
+size, not prose quality. Keep sentences readable and normal spaces intact;
+explain abbreviations and move detail into indexed evidence. Never remove spaces
+or scientific meaning just to meet a cap.
 
 When adopting a project with an existing research-mode controller, retain its
 canonical state and owner. Linking memory never enables automation, changes a

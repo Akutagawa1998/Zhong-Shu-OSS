@@ -42,6 +42,8 @@ ordinary directory, not `.codex` or `.agents`. See the official
 [Codex permissions documentation](https://developers.openai.com/codex/agent-approvals-security)
 and [Claude settings documentation](https://code.claude.com/docs/en/settings).
 Do not add a blanket command allowlist for `rmem run`: it runs arbitrary commands.
+Read commands work without write access to the hub (see "Diagnose access with
+doctor" below); `rmem doctor` prints the setting your harness needs for writes.
 
 Claude's `CLAUDE.md` imports `@AGENTS.md`, the documented way to share instructions
 with Codex. Verify the import appears in Claude's `/context`; existing large
@@ -64,7 +66,8 @@ must initialize a project hub rather than accumulate live state in itself.
 Use one unique session value for the entire conversation. Reuse it in every tool
 call; shell exports may not persist between agent tool invocations. `--agent`
 describes the tool and is checked alongside the session when validating ownership;
-neither is an authentication credential. Global options precede the command.
+neither is an authentication credential. `--agent` and `--session` may come
+before or after the command name, including after `highlight create`.
 
 ```bash
 python3 .research-memory/bin/rmem status
@@ -111,11 +114,14 @@ The optional [generic context reader](INDEXED_READING.md) queries an explicit
 metadata index and reads only exact registered file slices. Unindexed inputs are
 refused by that reader; no OS isolation or restriction on other tools is implied.
 
-`check` caps STATE at 120 lines / 8,000 UTF-8 bytes and each thread at 80 lines /
-6,000 bytes. Aim for STATE around 3 KB and active threads around 1–3 KB. These
-size limits are separate from query character caps. Preserve readable prose,
-normal spaces and paragraphs; expand unfamiliar abbreviations. Move detail behind
-indexed pointers instead of deleting spaces or dropping failures and corrections.
+`check` caps the lines and characters (not bytes) of STATE and of each thread,
+fails above a cap, and warns from the soft ratio on; `status` prints the STATE
+budget and each thread's share. The caps are set in `hub-config.json`; see
+[CONFIG.md](CONFIG.md) for the defaults. Aim for STATE around 3,000 characters and
+active threads around 1,000–3,000. These size limits are separate from query
+output caps. Preserve readable prose, normal spaces and paragraphs; expand
+unfamiliar abbreviations. Move detail behind indexed pointers instead of deleting
+spaces or dropping failures and corrections.
 
 `show ORIGINAL_SOURCE_ID` also finds a historical import when no direct event or
 experiment ID matches. It labels the original source ID separately from the new
@@ -187,6 +193,48 @@ later correction links, and `verify` checks bytes and the ledger anchor.
 `highlight restore` writes only a separate historical review directory; it never
 rolls back the live hub or operational permissions. Capture requires a Git commit
 and explicit review for secret material. No remote artifact is fetched or backed up.
+
+## Version and kit manifest
+
+`rmem version` prints the running kit version (from `VERSION`), the version and
+install time recorded in the hub's `.kit-manifest.json`, and the kit files that
+changed since install. `init` writes that manifest with a SHA-256 for every file
+it copied from the kit (not STATE, MAP, the ledger or `hub-config.json`). `check`
+warns about each locally changed kit file, and notes when a hub has no manifest
+because it was installed before 0.4.0. Keep project changes in `hub-config.json`
+or `bin/plugins/` so kit files stay replaceable.
+
+## Configuration
+
+Caps, the display time zone and settings for later features live in the
+optional `hub-config.json` (written by `init` from `HUB_CONFIG_TEMPLATE.json`).
+Caps count characters. Invalid values stop `rmem` with an error that names the
+key; unknown keys are `warn:` lines in `check`. Times are stored in UTC and shown
+in `display_tz` (or `RMEM_TZ`, or the system zone), for example
+`2026-10-14 01:34 PDT #42 | codex s=session-id | exp | ...`. See
+[CONFIG.md](CONFIG.md) for every key.
+
+## Plugins
+
+Project-specific commands, status lines, checks and event kinds go in
+`bin/plugins/<name>.py`; [bin/plugins/README.md](bin/plugins/README.md) describes
+the contract. Plugins load after the kit's own modules. A broken plugin is
+skipped and reported by `doctor` and `check`; read commands keep working.
+
+## Diagnose access with doctor
+
+`rmem doctor` is read-only. It reports the Python and kit versions, which hub
+was found and how (`RMEM_HUB`, a `.rmem` pointer or the working directory), read
+and write access to the hub, ledger, lock file, `threads/` and `claims/`, the
+identity sources present (values of harness variables are never printed), Git,
+configuration problems, broken plugins, and a hint for the detected harness:
+make the hub a Codex writable root (`codex --add-dir HUB`) rather than approving
+every command, or allow the hub's `bin/rmem` in Claude Code permissions.
+
+When the hub is not writable, `status`, `recent`, `catalog`, `show`, `highlight
+list|show|verify`, `check`, `version` and `doctor` still run: they read without
+the lock, print one note line, and skip a final ledger line that is still being
+appended. Writes fail with a message that points to `rmem doctor`.
 
 ## Checks, history, and limits
 
