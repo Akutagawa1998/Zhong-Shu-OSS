@@ -1052,19 +1052,36 @@ def cmd_show(a):
 def cmd_highlight(a):
     hub = find_hub()
     creating = a.highlight_command == "create"
+    writing = creating or (a.highlight_command == "index" and a.write)
     who = actor(a, required=creating)
     # Restore writes a review copy elsewhere, so it keeps requiring the real shared lock.
-    with hub_lock(hub, shared=not creating, readonly_ok=a.highlight_command in ("list", "show", "verify")):
+    with hub_lock(hub, shared=not writing, readonly_ok=a.highlight_command in ("list", "show", "verify", "index") and not writing):
         events = list(events_locked(hub))
         if creating:
             authorize_thread_write(hub, "project-state", who, "highlight")
-            receipt = highlights.freeze(hub, a.spec, who, events)
+            receipt = highlights.freeze(hub, a.spec, who, events, freeze_ledger=a.freeze_ledger)
             event = append_locked(hub, {**who, "kind": "highlight_created", "thread": "project-state",
                                        "id": receipt["id"], "manifest_sha256": receipt["manifest_sha256"],
                                        "highlight_path": receipt["highlight_path"], "occurred_at": receipt["occurred_at"],
                                        "captured_at": receipt["captured_at"], "note": receipt["summary"]})
             result = {**receipt, "event_id": event["event_id"], "sequence": event["sequence"],
                       "limits": "Snapshot recorded; evidence status is preserved, not upgraded to scientific acceptance."}
+            index = safe_path(hub, highlights.INDEX_NAME)
+            if index.is_file():
+                try:  # WHY: an index that exists is kept current; a failure never undoes the recorded highlight.
+                    atomic_write(index, highlights.index_text(hub, list(events_locked(hub))))
+                    result["index"] = f"{highlights.INDEX_NAME} updated"
+                except (ValueError, OSError) as exc:
+                    result["index"] = f"{highlights.INDEX_NAME} not updated: {clipped(exc, 300)}"
+        elif a.highlight_command == "index":
+            text = highlights.index_text(hub, events)
+            if a.write:
+                atomic_write(safe_path(hub, highlights.INDEX_NAME), text)
+                print(f"wrote {highlights.INDEX_NAME} ({text.count(chr(10))} lines); commit it with the hub")
+            else:
+                sys.stdout.write(text)
+                print(f"\n(dry run: `rmem highlight index --write` saves this as {highlights.INDEX_NAME})")
+            return 0
         elif a.highlight_command == "list":
             if a.since and a.until and a.since > a.until:
                 raise RmemError("--since must not be after --until")
@@ -1075,8 +1092,13 @@ def cmd_highlight(a):
             manifest = highlights.verify(hub, a.identifier, events)
             result = highlights.show_view(manifest, highlights.inventory(hub, events)) if a.highlight_command == "show" else {
                 "highlight_id": a.identifier, "verified": True, "file_count": len(manifest["files"]),
+                "ledger_storage": highlights.ledger_storage(manifest),
                 "history_verification": manifest.get("history_verification"),
                 "limits": "Frozen local bytes and anchor verified; inspect history_verification for the live-history relation. No remote availability or scientific acceptance implied."}
+            if a.highlight_command == "verify":
+                ignored = highlights.ignored_snapshot_files(hub, [a.identifier]).get(a.identifier)
+                if ignored:
+                    result["warnings"] = [highlights.ignored_warning(a.identifier, ignored)]
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
     return 0
 
@@ -1931,6 +1953,11 @@ def build_parser():
     p.rmem_choices = highlight_commands.choices
     h = highlight_commands.add_parser("create", help="copy selected small repository files; requires project-state claim")
     h.add_argument("spec", help="JSON specification following HIGHLIGHT_TEMPLATE.json")
+    h.add_argument("--freeze-ledger", action="store_true",
+                   help="also copy the whole ledger prefix (0.3 format, at most 16 MiB) instead of line digests")
+    h.set_defaults(fn=cmd_highlight)
+    h = highlight_commands.add_parser("index", help=f"print (or --write) {highlights.INDEX_NAME}, newest first")
+    h.add_argument("--write", action="store_true", help=f"save {highlights.INDEX_NAME} in the hub")
     h.set_defaults(fn=cmd_highlight)
     h = highlight_commands.add_parser("list", help="bounded time or literal-text lookup")
     h.add_argument("-n", type=count, default=10)
