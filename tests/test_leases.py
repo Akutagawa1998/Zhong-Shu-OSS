@@ -109,13 +109,57 @@ class LeaseTests(unittest.TestCase):
         self.assertNotIn("older than", check.stdout)
         self.assertEqual(check.stdout.splitlines()[-1], "ok")
 
-    def test_any_event_of_the_holder_renews_the_lease(self):
+    def append_rows(self, *rows):
+        count = len(self.events())
+        with (self.hub / "ledger.jsonl").open("a") as stream:
+            for number, row in enumerate(rows, count + 1):
+                stream.write(json.dumps({"agent": "codex", "event_id": f"{number:032x}", "sequence": number, **row}) + "\n")
+
+    def test_events_within_the_ttl_renew_the_lease_but_expiry_is_sticky(self):
         self.call("claim", "alpha", "--ttl", "1")
+        self.call("log", "--note", "the owner is active, on no thread at all")
+        self.call("log", "--thread", "alpha", "--note", "renewed", env=self.other, ok=False)
         self.age_session("owner-a", 3)
         self.call("log", "--thread", "alpha", "--note", "expired lease allows writes", env=self.other)
-        self.call("log", "--note", "the owner is active again, on no thread at all")
-        self.call("log", "--thread", "alpha", "--note", "renewed", env=self.other, ok=False)
-        self.assertNotIn("expired", self.call("status").stdout.split("## Threads")[1].splitlines()[1])
+        # A later event of the holder must not revive the lease: other-b already writes there.
+        self.call("log", "--note", "the owner is back, elsewhere")
+        self.call("log", "--thread", "alpha", "--note", "other-b keeps working", env=self.other)
+        self.assertIn("expired", self.call("status", env=self.other).stdout.split("## Threads")[1].splitlines()[1])
+        warned = self.call("log", "--thread", "alpha", "--note", "the owner writes to its old thread")
+        self.assertIn("your lease on thread 'alpha' expired at", warned.stderr)
+        self.assertIn("since then other-b wrote to it", warned.stderr)
+        self.assertIn("since then other-b wrote to it", self.call("resume").stdout)
+        self.call("claim", "alpha")  # a new claim event starts a new lease
+        self.call("log", "--thread", "alpha", "--note", "refused again", env=self.other, ok=False)
+        self.call("check")
+
+    def test_the_holders_long_run_keeps_its_lease_live(self):
+        self.call("claim", "gamma")
+        self.age_session("owner-a", 13)
+        started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=12.5)).isoformat()
+        run = {"session": "owner-a", "thread": "gamma", "run_id": "r" * 32, "id": "E9"}
+        self.append_rows({**run, "ts": started, "kind": "run_started", "status": "running"})
+        rejected = self.call("log", "--thread", "gamma", "--note", "during the run", env=self.other, ok=False)
+        self.assertIn("under a live lease", rejected.stderr)
+        self.append_rows({**run, "ts": dt.datetime.now(dt.timezone.utc).isoformat(), "kind": "run", "status": "ok",
+                          "exit_code": 0, "secs": 45000.0})
+        self.call("log", "--thread", "gamma", "--note", "after the run", env=self.other, ok=False)
+
+    def test_a_runner_records_its_own_run_after_another_session_claims(self):
+        self.call("claim", "delta")
+        self.call("release", "delta")
+        started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        self.append_rows({"session": "owner-a", "thread": "delta", "run_id": "d" * 32, "id": "E7", "ts": started,
+                          "kind": "run_started", "status": "running"})
+        claimed = self.call("claim", "delta", env=self.other)
+        self.assertIn("unfinished run E7 started by owner-a", claimed.stderr)
+        self.call("release", "delta", env=self.other)  # another session's run does not block a release
+        self.call("claim", "delta", env=self.other)
+        recorded = self.call("log", "--id", "E7", "--thread", "delta", "--status", "keep", "--note", "own outcome")
+        self.assertIn("is this session's own run started before that lease", recorded.stderr)
+        self.call("log", "--id", "E8", "--thread", "delta", "--note", "other work", ok=False)
+        self.call("log", "--id", "E7", "--thread", "delta", "--note", "not the runner",
+                  env={**self.env, "RMEM_SESSION": "third-c"}, ok=False)
 
     def test_short_ttl_expires_in_real_time(self):
         self.call("claim", "alpha", "--ttl", "0.0006")  # about 2.2 seconds

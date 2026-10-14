@@ -37,6 +37,8 @@ TEXT_FIELDS = ("to", "quote", "source_event", "by_event", "relation", "rule", "w
                "lesson_path", "lesson_sha256", "hook_source")
 FLAG_FIELDS = ("blocking", "user_decision", "auto")
 REQUEST_KINDS = ("request", "request_acked", "request_closed")
+# Events that address or hold a thread without working on it (a release even says the work stopped).
+NOT_WORK_KINDS = (*REQUEST_KINDS, "claim", "release")
 CLOSE_STATUSES = ("done", "withdrawn", "rejected")
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
 ADDRESS = re.compile(r"(thread|role|session):(.+)\Z")
@@ -235,20 +237,47 @@ def role_threads(config, role) -> list:
     return [t for t in threads if isinstance(t, str) and SAFE_ID.fullmatch(t)] if isinstance(threads, list) else []
 
 
-def caller_scope(core, hub, events, config, who, extra_threads=(), with_lineage=False):
+def worked_threads(events, sessions, config, now) -> set:
+    """Threads the sessions wrote to recently (claims and releases aside): since the session's latest session_started, or within
+    requests.ack_warn_days. Logging needs no lease, so a lease alone does not say who works on a thread."""
+    window = now - dt.timedelta(days=config["requests"]["ack_warn_days"])
+    started, threads = {}, set()
+    for event in events:
+        session = event.get("session")
+        if session not in sessions:
+            continue
+        stamp = when(event.get("ts"))
+        if event.get("kind") == "session_started" and stamp:
+            started[session] = stamp
+        thread = event.get("thread")
+        if (isinstance(thread, str) and SAFE_ID.fullmatch(thread) and event.get("kind") not in NOT_WORK_KINDS and stamp
+                and (stamp >= window or (session in started and stamp >= started[session]))):
+            threads.add(thread)
+    return threads
+
+
+def caller_scope(core, hub, events, config, who, extra_threads=(), with_lineage=True):
     """The addresses that reach the caller: its session (and ancestors), its role, the threads it leases,
-    the threads its role lists in hub-config.json roles, and any extra threads."""
+    the threads it (or an ancestor) wrote to recently, the threads its role lists in hub-config.json roles,
+    and any extra threads."""
     session = who.get("session")
     sessions = (lineage(events, session) if with_lineage else [session]) if session else []
     roles = identity.session_roles(events)
     role = next((roles[s] for s in sessions if s in roles), None)
-    threads = set(extra_threads) | set(role_threads(config, role))
+    threads = set(extra_threads) | set(role_threads(config, role)) | worked_threads(events, sessions, config, utc_now())
     held = core.held_leases(hub, who, events, config) if session else []
     threads |= {key for key, _meta, _lease in held if not key.startswith("@")}
     targets = {f"session:{s}" for s in sessions} | {f"thread:{t}" for t in threads}
     if role:
         targets.add(f"role:{role}")
     return SimpleNamespace(session=session, sessions=sessions, role=role, threads=sorted(threads), targets=targets, held=held)
+
+
+def for_caller(items, scope) -> list:
+    """Open requests that reach the caller, except the ones this very session sent (a request it filed in a
+    thread it works on is for whoever works there next, not a task for itself)."""
+    return [item for item in items if item["event"].get("to") in scope.targets
+            and (item["event"].get("session") != scope.session or item["event"].get("to") == f"session:{scope.session}")]
 
 
 def last_activity(events, sessions):
@@ -446,7 +475,7 @@ def cmd_inbox(a, core):
         if scope.threads:
             reach.append("threads " + ", ".join(scope.threads[:8]) + (" …" if len(scope.threads) > 8 else ""))
         heading = "Open requests for " + "; ".join(reach)
-        selected = [i for i in items if i["event"].get("to") in scope.targets]
+        selected = for_caller(items, scope)
     out = core.Output(config["caps"]["output_max_chars"])
     blocking = sum(1 for item in selected if item["event"].get("blocking"))
     out.add(f"# {heading}: {len(selected)}" + (f" ({blocking} blocking)" if blocking else ""))
@@ -904,7 +933,7 @@ def resume_card(a, core, payload):
         resume_requests(core, out, events, scope, now)
         resume_pending(core, out, events, scope, now)
         resume_checkpoints(core, out, events, config, scope)
-        resume_leases(core, out, hub, config, scope, a.thread)
+        resume_leases(core, out, hub, config, scope, a.thread, events)
         resume_decisions(core, out, events, config, scope)
         authority = authority_lines(core, hub)
         if authority:
@@ -958,7 +987,7 @@ def resume_identity(core, out, events, config, who, scope, now):
 
 def resume_requests(core, out, events, scope, now):
     items = open_requests(events)
-    mine = [item for item in items if item["event"].get("to") in scope.targets] if scope.session else items
+    mine = for_caller(items, scope) if scope.session else items
     if not mine:
         if items and scope.session:
             out.add(f"\nNo open requests for you; {len(items)} for other addressees (rmem inbox --all).")
@@ -982,12 +1011,23 @@ def resume_pending(core, out, events, scope, now):
         out.add(pending_line(core, item, now))
 
 
-def resume_leases(core, out, hub, config, scope, thread):
+def writers_since(events, key, moment, session) -> list:
+    """Other sessions that wrote to thread `key` after `moment` (an expired lease's end)."""
+    return sorted({e["session"] for e in events if e.get("thread") == key and isinstance(e.get("session"), str)
+                   and e["session"] != session and (when(e.get("ts")) or moment) > moment})
+
+
+def resume_leases(core, out, hub, config, scope, thread, events=()):
     if scope.held:
         out.add(f"\n## Leases held: {len(scope.held)}")
         for key, _meta, lease in scope.held[:10]:
-            state = (f"live, expires {core.display_time(lease['expires_at'].isoformat(), config)}" if lease["live"]
-                     else "EXPIRED: another session may take it over")
+            if lease["live"]:
+                state = f"live, expires {core.display_time(lease['expires_at'].isoformat(), config)}"
+            else:
+                others = writers_since(events, key, lease["expires_at"], scope.session)
+                state = (f"EXPIRED at {core.display_time(lease['expires_at'].isoformat(), config)}: another session may "
+                         f"take it over; `rmem claim {key}` holds it again"
+                         + (f"; since then {', '.join(core.clipped(s, 80) for s in others[:5])} wrote to it" if others else ""))
             out.add(f"- {key}: {state}; last activity {core.display_time(lease['last_activity'].isoformat(), config)}, "
                     f"lease {lease['ttl_hours']:g}h")
     slugs = [key for key, _meta, _lease in scope.held if not key.startswith("@")]
@@ -1232,7 +1272,7 @@ def status_sections(ctx):
     scope = caller_scope(core, ctx.hub, events, config, ctx.who or {})
     items, now, lines = open_requests(events), utc_now(), []
     if scope.session:
-        mine = [item for item in items if item["event"].get("to") in scope.targets]
+        mine = for_caller(items, scope)
         if mine:
             blocking = sum(1 for item in mine if item["event"].get("blocking"))
             lines.append(f"## Requests for you: {len(mine)} open" + (f", {blocking} blocking" if blocking else "")

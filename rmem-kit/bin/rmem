@@ -755,17 +755,19 @@ def lease_entries(hub: Path) -> list:
     return entries
 
 
-def lease_status(meta: dict, events, config: dict, activity=None) -> dict:
-    """Liveness of one lease: live while now - (its session's latest ledger event) <= its TTL.
+def lease_status(meta: dict, events, config: dict, activity=None, key=None) -> dict:
+    """Liveness of one lease: live while the holder's activity since the claim has no gap longer than its TTL
+    (sticky: a later event does not revive an expired lease). `key` (the thread slug) lets the holder's
+    own run on that thread count as continuous activity.
     Keys: ttl_hours, since, last_activity, expires_at (aware datetimes) and live."""
     activity = session_activity(events) if activity is None else activity
-    return lease_state(meta, activity, config["leases"]["default_ttl_hours"], dt.datetime.now(dt.timezone.utc))
+    return lease_state(meta, activity, config["leases"]["default_ttl_hours"], dt.datetime.now(dt.timezone.utc), key)
 
 
 def held_leases(hub: Path, who: dict, events, config: dict) -> list:
     """[(key, metadata, lease)] for the valid thread and resource leases this session and agent hold."""
     activity = session_activity(events)
-    return [(key, meta, lease_status(meta, events, config, activity))
+    return [(key, meta, lease_status(meta, events, config, activity, key))
             for key, meta, problem in lease_entries(hub) if meta and not problem and same_owner(meta, who)]
 
 
@@ -806,10 +808,33 @@ def thread_known(hub: Path, slug: str, events) -> bool:
             or any(event.get("thread") == slug for event in events))
 
 
-def authorize_thread_write(hub: Path, slug: str, who: dict, purpose: str):
+def event_time(value):
+    try:
+        moment = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None
+
+
+def own_earlier_run(events, who: dict, slug: str, experiment_id, claimed_at) -> bool:
+    """Whether this session started a run with this experiment ID on the thread before the current lease
+    was claimed: it may record that run's outcome even under another session's lease."""
+    claimed = event_time(claimed_at)
+    for event in events:
+        if (event.get("kind") == "run_started" and event.get("thread") == slug and event.get("id") == experiment_id
+                and same_owner(event, who)):
+            started = event_time(event.get("ts"))
+            if started and claimed and started <= claimed:
+                return True
+    return False
+
+
+def authorize_thread_write(hub: Path, slug: str, who: dict, purpose: str, event_id=None):
     """The one place that decides whether this session may write to a thread. Caller holds the hub lock.
     No claim is needed: a write is refused only while ANOTHER session holds a live lease on the thread,
-    and a request is never refused by a lease. Returns this session's lease metadata, or None."""
+    and a request is never refused by a lease. A session may still record the outcome of its own run
+    (an event whose ID is that run's ID) when the lease was claimed after the run started.
+    Returns this session's lease metadata, or None."""
     if purpose not in WRITE_PURPOSES:
         raise RmemError(f"unknown thread-write purpose {purpose!r}")
     events = list(events_locked(hub))
@@ -825,11 +850,24 @@ def authorize_thread_write(hub: Path, slug: str, who: dict, purpose: str):
     if problem:
         raise RmemError(f"thread '{slug}': {problem}; run `rmem check`, then recover it with "
                         f"`rmem claim {slug} --force --reason TEXT`")
-    if same_owner(meta, who):
-        return meta
     config = config_report(hub)[0]
-    lease = lease_status(meta, events, config)
+    lease = lease_status(meta, events, config, key=slug)
+    if same_owner(meta, who):
+        if not lease["live"]:
+            # WHY: expiry is sticky, so tell the holder instead of letting it believe it still holds the thread.
+            others = sorted({e.get("session") for e in events if e.get("thread") == slug and isinstance(e.get("session"), str)
+                             and e.get("session") != who.get("session") and (event_time(e.get("ts")) or lease["expires_at"])
+                             > lease["expires_at"]})
+            print(f"rmem: warning: your lease on thread '{slug}' expired at "
+                  f"{display_time(lease['expires_at'].isoformat(), config)}"
+                  + (f"; since then {', '.join(clipped(s, 80) for s in others[:5])} wrote to it" if others else "")
+                  + f". Re-read the thread, and run `rmem claim {slug}` to hold it again", file=sys.stderr)
+        return meta
     if lease["live"]:
+        if event_id and own_earlier_run(events, who, slug, event_id, meta.get("ts")):
+            print(f"rmem: note: thread '{slug}' is leased by {clipped(meta['session'])}, but {event_id} is this "
+                  "session's own run started before that lease, so its outcome is recorded", file=sys.stderr)
+            return None
         raise RmemError(f"thread '{slug}' belongs to session {clipped(meta['session'])} ({clipped(meta['agent'], 80)}) "
                         f"under a live lease: {lease_details(lease, config)}. Write to another thread, send that session a request, "
                         f"or wait with `rmem claim {slug} --wait SECONDS`")
@@ -854,7 +892,7 @@ def describe_owner(ctx, slug: str) -> str:
             ctx.lease_activity = activity  # WHY: status asks once per thread; scan the ledger once.
         except AttributeError:
             pass
-    lease = lease_status(meta, (), config, activity)
+    lease = lease_status(meta, (), config, activity, slug)
     text = (f"{meta['agent']} / {meta['session']} since {display_time(meta['ts'], config)} · last activity "
             f"{display_time(lease['last_activity'].isoformat(), config)} · lease {lease['ttl_hours']:g}h")
     if not lease["live"]:
@@ -915,16 +953,22 @@ def force_reason(a):
         raise RmemError("--reason is only used with --force or --takeover")
 
 
-def active_runs(hub: Path, slug: str, events=None) -> set:
-    active = set()
+def unfinished_runs(hub: Path, slug: str, events=None) -> dict:
+    """run_id -> run_started event for the runs on a thread that have no terminal run event."""
+    active = {}
     for event in events_locked(hub) if events is None else events:
         if event.get("thread") != slug or not event.get("run_id"):
             continue
         if event["kind"] == "run_started":
-            active.add(event["run_id"])
+            active[event["run_id"]] = event
         elif event["kind"] == "run":
-            active.discard(event["run_id"])
+            active.pop(event["run_id"], None)
     return active
+
+
+def active_runs(hub: Path, slug: str, events=None, who=None) -> set:
+    """Unfinished run IDs on a thread; with `who`, only the runs that session started."""
+    return {run for run, event in unfinished_runs(hub, slug, events).items() if who is None or same_owner(event, who)}
 
 
 THREAD_TEMPLATE = """# Thread: {slug}
@@ -985,7 +1029,7 @@ def claim_locked(hub: Path, who: dict, a, key: str, config: dict):
     previous, problem = load_claim(hub, key)
     ttl, takeover = a.ttl, None
     if previous is not None or directory.exists():
-        lease = lease_status(previous, events, config) if previous and not problem else None
+        lease = lease_status(previous, events, config, key=key) if previous and not problem else None
         if lease and same_owner(previous, who) and not a.force:
             ttl = ttl or lease["ttl_hours"]
             if lease["live"] and ttl == lease["ttl_hours"]:
@@ -998,9 +1042,11 @@ def claim_locked(hub: Path, who: dict, a, key: str, config: dict):
                                 f"`rmem claim {lease_argument(key)} --force --reason TEXT`")
             if lease["live"]:
                 if a.takeover and not a.wait:
-                    raise RmemError(f"{label} is held by {lease_holder(previous, lease, config)}; --takeover applies "
-                                    "only to an expired lease. Wait with --wait SECONDS, or use --force --reason after "
-                                    "confirming with that session or the user that it stopped")
+                    running = " (an unfinished run of the holder on it keeps the lease live)" if (
+                        slug and active_runs(hub, slug, events, previous)) else ""
+                    raise RmemError(f"{label} is held by {lease_holder(previous, lease, config)}{running}; --takeover "
+                                    "applies only to an expired lease. Wait with --wait SECONDS, or use --force --reason "
+                                    "after confirming with that session or the user that it stopped")
                 return previous, lease
             if not a.takeover:
                 raise RmemError(f"{label} is held by {lease_holder(previous, lease, config)}. After checking that "
@@ -1009,6 +1055,13 @@ def claim_locked(hub: Path, who: dict, a, key: str, config: dict):
                 raise RmemError(f"{label} has an unfinished run; verify the process or job, then recover with --force --reason")
             takeover = lease
     ttl = ttl or config["leases"]["default_ttl_hours"]
+    foreign = [event for event in (unfinished_runs(hub, slug, events) if slug else {}).values() if not same_owner(event, who)]
+    for event in foreign[:3]:
+        # WHY: not a refusal, because a killed run never finishes; that session can still log its own run's outcome.
+        print(f"rmem: warning: {label} has an unfinished run {clipped(event.get('id', '?'), 80)} started by "
+              f"{clipped(event.get('session', '?'), 128)} at {display_time(event.get('ts'), config)}; that session can "
+              f"still record its outcome (`rmem log --id {clipped(event.get('id', 'ID'), 80)}`) under your lease. "
+              "Verify the process before relying on the thread", file=sys.stderr)
     thread = safe_path(hub, "threads", f"{slug}.md") if slug else None
     if not directory.exists():
         directory.mkdir()
@@ -1106,8 +1159,9 @@ def cmd_release(a):
             if not same_owner(previous, who):
                 raise RmemError(f"{label} belongs to session {clipped(previous['session'])}, not this session; "
                                 f"an expired lease can be taken over with `rmem claim {lease_argument(key)} --takeover --reason TEXT`")
-            if slug and active_runs(hub, slug, events):
-                raise RmemError("thread has an unfinished run; keep the claim, or use explicit recovery after checking the process")
+            if slug and active_runs(hub, slug, events, who):
+                raise RmemError("this session has an unfinished run on the thread; keep the lease until it ends, or use "
+                                "explicit recovery (--force --reason) after checking the process")
         unexpected = [p.name for p in directory.iterdir() if p.name != "meta.json"] if not missing else []
         if unexpected:
             raise RmemError(f"refusing to delete unexpected claim contents: {clipped(unexpected)}")
@@ -1569,7 +1623,7 @@ def commit_log_event(hub: Path, who: dict, event: dict, a):
     with hub_lock(hub):
         consistency_preflight(hub)
         if a.thread:
-            authorize_thread_write(hub, a.thread, who, "log")
+            authorize_thread_write(hub, a.thread, who, "log", event_id=event.get("id"))
         if event["kind"] == "import":
             key = (event["source_namespace"], event["source_id"])
             for previous in events_locked(hub):
@@ -1844,7 +1898,7 @@ def cmd_check(a):
                 if error:
                     problem(f"claim '{key}': {error}")
                     continue
-                lease = lease_status(meta, events, config, activity)
+                lease = lease_status(meta, events, config, activity, key)
                 if not lease["live"]:
                     report("warn", f"lease on {lease_label(key)} held by {lease_holder(meta, lease, config)}; the owner "
                            f"can release it, or after checking its jobs another session can take it over with "

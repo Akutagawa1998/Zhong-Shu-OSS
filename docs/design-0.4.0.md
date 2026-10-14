@@ -139,7 +139,7 @@ tracks in the order foundation → B → A → C → D and resolves conflicts.
   is refused as a probable fork ("start a new session with --parent").
   `CLAUDE_EFFORT` is recorded when present. `rmem whoami` is read-only.
 - Leases (A): `claim` acquires a lease (TTL from config or `--ttl`). Activity =
-  latest ledger event of the holder session (no renewal events). Expired
+  ledger events of the holder session with no gap above the TTL since the claim (no renewal events; sticky expiry, added in review). Expired
   leases show as expired in status; `claim --takeover --reason` takes an
   expired lease and records `previous_owner` + `reason` (consistency treats it
   like a forced claim). `claim --wait SECONDS` waits without reading the ledger

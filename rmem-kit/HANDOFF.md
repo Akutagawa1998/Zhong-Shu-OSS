@@ -96,12 +96,22 @@ outside resource) and asks others not to write there for now.
   if it does not exist. The default length is `leases.default_ttl_hours` in
   `hub-config.json` (12 hours). The claim event and `claims/SLUG/meta.json`
   record `lease_ttl_hours`.
-- A lease stays live while the time since the holder session's latest ledger
-  event, of any kind, is at most its TTL. Writing anything renews it; there are
-  no heartbeat or renewal events. Claiming again with a new `--ttl`, or after the
-  lease expired, records a new claim event by the same owner.
+- A lease stays live while the holder session keeps writing ledger events, of
+  any kind, with no gap longer than its TTL since the claim. Writing anything
+  renews it; there are no heartbeat or renewal events. The holder's own
+  `rmem run` on the leased thread counts as activity for as long as it runs, so
+  a run longer than the TTL keeps the lease (an unfinished run that was killed
+  keeps it too; recover with `--force --reason` after checking the process).
+- Expiry is sticky: once a gap exceeds the TTL, the lease stays expired even if
+  the holder writes again later, because other sessions may have written to the
+  thread in between. The holder's next write to the thread prints a warning that
+  names them, and `rmem resume` lists them; claiming again with `rmem claim SLUG`
+  (or with a new `--ttl`) records a new claim event by the same owner and starts
+  a new lease.
 - `rmem release SLUG` ends it. Release finished work; a lease you no longer
-  need blocks others until it expires.
+  need blocks others until it expires. While your own `rmem run` on the thread
+  is unfinished, release is refused; another session's unfinished run does not
+  block it.
 
 ### Writing without a lease
 
@@ -109,7 +119,10 @@ outside resource) and asks others not to write there for now.
 `project-state`) need no claim. Each write is checked inside the hub lock and is
 refused only while **another** session holds a live lease on that thread. A
 writer that holds no lease appends normally, without claim and release events.
-Requests (`rmem request`, below) are never refused by a lease. A thread slug
+Requests (`rmem request`, below) are never refused by a lease. A session that
+started `rmem run --id E7 --thread T` before another session claimed T may still
+record that run's outcome (`rmem log --id E7 --thread T …`); `claim` warns when
+the thread has another session's unfinished run. A thread slug
 that has no file and no events is refused as a probable typo; create a new
 thread with `rmem claim SLUG` (and release it if you need no lease).
 `project-state`, the protocol's own thread, is always accepted, so
@@ -187,8 +200,13 @@ rmem close REQ-DOSE --reason "superseded by REQ-DOSE2" --status withdrawn
 - Addresses are `thread:SLUG`, `role:ROLE` (a key of `roles` in
   `hub-config.json` when roles are configured) and `session:SESSION`.
 - A request reaches a session when it names the session, the role the session
-  recorded with `rmem session start --role`, a thread it leases, or a thread its
-  role lists under `roles.ROLE.threads` (see [CONFIG.md](CONFIG.md)).
+  recorded with `rmem session start --role`, a thread it leases, a thread it
+  wrote to (claims and releases aside) since its latest `session start` or within `requests.ack_warn_days`
+  (logging needs no lease, so a lease alone does not say who works there), or a
+  thread its role lists under `roles.ROLE.threads` (see [CONFIG.md](CONFIG.md)).
+  A session started with `--parent` is also reached by what reaches its parent,
+  in `status`, `inbox` and `resume` alike. A request a session sent itself to a
+  thread is for whoever works there next and is not listed as its own task.
 - States: open → acked → done, withdrawn or rejected. `rmem ack ID` acknowledges
   (once; a second ack writes nothing). `rmem close ID` needs `--by EVENT`, the
   event that completed it (an event ID, its first 8 or more hex digits, or

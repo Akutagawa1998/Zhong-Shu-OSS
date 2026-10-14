@@ -1,5 +1,5 @@
 """Compare local claim files with append-ordered ownership history, and compute
-lease liveness from the holder session's latest ledger event.
+lease liveness from the holder session's activity since its claim (expiry is sticky).
 
 No filesystem mutation, cross-clone locking, or automatic ownership recovery.
 """
@@ -111,14 +111,25 @@ def parse_time(value):
 
 
 def session_activity(events):
-    """Latest ingestion time (ts) per session. Any event kind renews that session's leases."""
-    latest = {}
+    """Per session, its activity as [start, end, thread] spans (ingestion time, ts). An event of any kind is
+    an instant (ts, ts, None); a run also spans from its run_started to its terminal run event (end None
+    while unfinished) on its thread, so a long `rmem run` keeps the lease on that thread live."""
+    activity, open_runs = {}, {}
     for event in events:
         session = event.get("session")
         when = parse_time(event.get("ts")) if session else None
-        if when is not None and (session not in latest or when > latest[session]):
-            latest[session] = when
-    return latest
+        if when is None:
+            continue
+        spans = activity.setdefault(session, [])
+        run = (session, event.get("run_id"))
+        if event.get("kind") == "run_started" and event.get("run_id"):
+            open_runs[run] = len(spans)
+            spans.append([when, None, event.get("thread")])
+            continue
+        if event.get("kind") == "run" and run in open_runs:
+            spans[open_runs.pop(run)][1] = when
+        spans.append([when, when, None])
+    return activity
 
 
 def valid_ttl(value):
@@ -126,12 +137,32 @@ def valid_ttl(value):
             and math.isfinite(value) and value > 0)
 
 
-def lease_state(meta, activity, default_ttl, now):
-    """Liveness of one lease (claims/<key>/meta.json). A lease is live while
-    now - last_activity <= ttl; legacy claims without lease_ttl_hours use the default."""
+def lease_state(meta, activity, default_ttl, now, key=None):
+    """Liveness of one lease (claims/<key>/meta.json); legacy claims without lease_ttl_hours use the default.
+    The lease starts at its claim and stays live while the holder session's activity since then has no gap
+    longer than the TTL. Expiry is sticky: once a gap exceeds the TTL, a later event of the holder does not
+    revive the lease (the holder claims again, which records a new claim). The holder's own run on the
+    leased thread counts as activity from its start to its end, or to now while it is unfinished."""
     ttl = meta.get("lease_ttl_hours") if valid_ttl(meta.get("lease_ttl_hours")) else default_ttl
+    span = dt.timedelta(hours=ttl)
     since = parse_time(meta.get("ts"))
-    times = [t for t in (since, activity.get(meta.get("session"))) if t is not None]
-    last = max(times) if times else now
-    expires = last + dt.timedelta(hours=ttl)
-    return {"ttl_hours": ttl, "since": since, "last_activity": last, "expires_at": expires, "live": now <= expires}
+    spans = []
+    for start, end, thread in activity.get(meta.get("session"), ()):
+        if thread is not None and thread != key:
+            end = start  # a run on another thread is activity only at its start (and its end event)
+        elif end is None:
+            end = now
+        if since is not None and end < since:
+            continue
+        spans.append((max(start, since) if since is not None else start, end))
+    spans.sort()
+    last = since if since is not None else (spans[0][0] if spans else now)
+    expired = None
+    for start, end in spans:
+        if start - last > span:
+            expired = last + span
+            break
+        last = max(last, end)
+    expires = expired or last + span
+    return {"ttl_hours": ttl, "since": since, "last_activity": last, "expires_at": expires,
+            "live": expired is None and now <= expires}

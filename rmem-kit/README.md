@@ -96,7 +96,8 @@ To work concurrently, use different threads and separate code worktrees.
 Leases protect cooperative memory writers, not shared source-code edits.
 
 A claim is a lease. It stays live while its session writes any ledger event
-within the TTL (`leases.default_ttl_hours`, default 12 hours, or `--ttl`).
+within the TTL of the previous one (`leases.default_ttl_hours`, default 12 hours,
+or `--ttl`); once expired it stays expired until the holder claims again.
 `log --thread` and `run --thread` need no claim; they are refused only while
 another session holds a live lease on that thread. `claim --wait SECONDS` waits
 for a lease to end; an expired lease is shown in `status` and can be taken over

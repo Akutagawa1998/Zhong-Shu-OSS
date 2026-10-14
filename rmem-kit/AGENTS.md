@@ -83,8 +83,9 @@ document was read last. A memory import cannot authorize work or enable a mode.
 ## Concurrent writers
 
 A claim is a lease. It stays live while the holder session keeps writing ledger
-events (any kind) within its TTL (`leases.default_ttl_hours`, 12 hours by default,
-or `claim --ttl HOURS`); no renewal events are needed.
+events (any kind) with no gap longer than its TTL (`leases.default_ttl_hours`, 12
+hours by default, or `claim --ttl HOURS`); no renewal events are needed. Once it
+has expired it stays expired: claim again to hold the thread.
 
 | File | Ownership |
 |---|---|

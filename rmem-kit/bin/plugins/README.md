@@ -50,7 +50,7 @@ empty), `core` and `args`.
 problem). Write to the ledger only through `append_locked` while holding
 `hub_lock(hub)`, and ask `authorize_thread_write` before writing for a thread.
 Lease helpers: `load_claim(hub, key)`, `lease_entries(hub)` (every `claims/` entry;
-resource keys start with `@`), `lease_status(meta, events, config)` (`live`,
+resource keys start with `@`), `lease_status(meta, events, config, key=KEY)` (`live`,
 `last_activity`, `expires_at`, `ttl_hours`) and `held_leases(hub, who, events, config)`.
 `section_lines(ctx, hook)` collects the bounded lines of every module's
 `status_sections` or `resume_sections` hook.

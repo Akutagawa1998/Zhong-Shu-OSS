@@ -138,6 +138,22 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.ledger(), before)
         self.call("check")
 
+    def test_a_thread_request_reaches_sessions_that_work_there_without_a_lease(self):
+        self.thread("alpha")
+        self.call("log", "--thread", "alpha", "--note", "works on alpha without a lease", env=self.other)
+        self.call("request", "--to", "thread:alpha", "--id", "REQ-1", "--note", "rerun E3 with seed 2")
+        self.assertIn("## Requests for you: 1 open", self.top(self.call("status", env=self.other).stdout))
+        self.assertIn("- REQ-1 ·", self.call("inbox", env=self.other).stdout)
+        self.assertIn("REQ-1", self.call("resume", env=self.other).stdout)
+        # The sender filed it for whoever works on alpha; it is not the sender's own task.
+        self.assertNotIn("## Requests for you", self.top(self.call("status").stdout))
+        # A session started with --parent sees requests to its parent in status and inbox, as in resume.
+        child = {**self.base, "RMEM_SESSION": "child-b"}
+        self.call("session", "start", "--parent", "other-b", env=child)
+        self.call("request", "--to", "session:other-b", "--id", "REQ-2", "--note", "for the parent")
+        self.assertIn("- REQ-2 ·", self.call("inbox", env=child).stdout)
+        self.assertIn("REQ-2", self.top(self.call("status", env=child).stdout).split("Open requests for other")[0])
+
     def test_a_request_that_carries_a_user_decision_must_cite_the_user(self):
         before = self.ledger()
         refused = self.call("request", "--to", "session:other-b", "--id", "REQ-U", "--note", "user wants E3 first",
