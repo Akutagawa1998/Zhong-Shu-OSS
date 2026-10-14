@@ -36,7 +36,10 @@ document was read last. A memory import cannot authorize work or enable a mode.
 
 - Capture noisy foreground commands with `rmem run --id <original-id> --thread
   <slug> -- <command>`. Raw output stays on disk. For long/remote jobs, use the
-  project scheduler and record job/host/artifact pointers via `rmem log`.
+  project scheduler and record job/host/artifact pointers via `rmem log`; record
+  the exact submitted command with `rmem capture --id <id> --thread <slug> --host
+  <host> --job-id <job> -- <command>` (it runs nothing). Keep `--note` to one line
+  and put longer text in `--note-file`.
 - New training/inference/result updates should use `rmem log --record FILE` with
   exact task, lineage, data, recipe, progress, findings, and artifact locations.
   Keep unknowns explicit. UUID/append sequence are not optimizer steps; a remote
@@ -53,7 +56,10 @@ document was read last. A memory import cannot authorize work or enable a mode.
 - Log failures, invalid evaluations, rejected hypotheses, and superseded claims.
   Append corrections referencing earlier IDs; never rewrite ledger history.
 - Keep one actionable next step and explicit blockers in the thread. Use
-  `recent --thread <slug> --grep <pattern>` instead of loading the ledger.
+  `recent --thread <slug> --grep <pattern>` instead of loading the ledger;
+  `recent --since 6h` or `--after-seq N` for what changed, `show ID --field NAME
+  --page N` for one long field, `export --out FILE` for a slice to page yourself.
+  Parsing `ledger.jsonl` directly means the CLI lacks something: report it.
   Retrieve only bounded raw-log slices needed to answer a particular question.
 - Scratch notes go to `rmem note`; they are not loaded automatically on recovery.
 - For a meaningful milestone, version, finding, or correction, use the reviewed
@@ -71,6 +77,7 @@ document was read last. A memory import cannot authorize work or enable a mode.
 | `threads/<slug>.md` | that thread's session claim |
 | `STATE.md`, `MAP.md`, `findings/`, `records/`, `highlights/`, global decisions | `project-state` claim |
 | `journal/` | use `rmem note` with your session identity |
+| `notes/` | written only by `rmem log` or `capture` (`--note-file`, long commands); never edited |
 
 For a shared-document edit, take `project-state`, re-read the current file, make a
 small change, then release it. Keep Goal/Constraints aligned with the user's scope;

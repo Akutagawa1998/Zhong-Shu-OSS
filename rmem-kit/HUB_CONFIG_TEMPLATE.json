@@ -26,5 +26,8 @@
   "storage": {
     "hub_warn_mb": 200,
     "file_warn_mb": 5
+  },
+  "notes": {
+    "body_max_chars": 200000
   }
 }

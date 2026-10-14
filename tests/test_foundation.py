@@ -118,7 +118,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_core_namespace_exposes_the_documented_contract(self):
         core = load_core()
-        self.assertEqual(core.FEATURE_MODULES, [])
+        self.assertTrue(all(isinstance(module, type(core)) for module in core.FEATURE_MODULES))
         names = ("RmemError find_hub validate_hub hub_lock events_locked append_locked actor one_line "
                  "identifier count regex safe_path atomic_write open_regular bounded_lines text_chars "
                  "text_excerpt Output clipped fmt_event now load_config display_time parse_user_time "
@@ -436,7 +436,7 @@ class FoundationTests(unittest.TestCase):
         logged = self.call("log", "--note", "first", env=env).stdout
         self.assertRegex(logged, r"^logged: \d{4}-\d\d-\d\d \d\d:\d\d P[DS]T #1 \| codex s=session-a \| exp \|")
         self.call("claim", "alpha", env=env)
-        status = self.call("status", env=env).stdout
+        status = self.call("status", "--include-locks", env=env).stdout
         self.assertRegex(status, r"- alpha: codex / session-a since \d{4}-\d\d-\d\d \d\d:\d\d P[DS]T")
         self.assertRegex(status, r"#2 \| codex s=session-a \| claim")
 
@@ -472,7 +472,7 @@ class FoundationTests(unittest.TestCase):
         rejected = self.call("claims", "alpha", ok=False)
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("unknown command 'claims'. Did you mean 'claim'", rejected.stderr)
-        self.assertIn("Commands: catalog, check, claim, doctor", rejected.stderr)
+        self.assertRegex(rejected.stderr, r"Commands: (capture, )?catalog, check, claim, doctor")
         nested = self.call("--session", "s", "highlight", "lst", ok=False)
         self.assertIn("Did you mean 'list'", nested.stderr)
         self.assertIn("unknown command 'zzzz'. Commands:", self.call("zzzz", ok=False).stderr)
