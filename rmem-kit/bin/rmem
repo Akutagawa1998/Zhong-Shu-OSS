@@ -36,9 +36,12 @@ from research_records import (catalog_view, coverage_view, load_record_file,
 import research_highlights as highlights
 from research_consistency import claim_issues, ownership_history
 import rmem_config
+import research_lifecycle as lifecycle
 
 # Built-in feature modules (stdlib files in bin/): one import line and one entry each.
-FEATURE_MODULES = []
+FEATURE_MODULES = [
+    lifecycle,
+]
 
 # Defaults only; a hub's hub-config.json overrides them (see CONFIG.md).
 _CAPS = rmem_config.DEFAULTS["caps"]
@@ -757,8 +760,8 @@ def describe_owner(ctx, slug: str) -> str:
 
 
 def thread_visible(ctx, slug: str) -> bool:
-    """Whether status lists this thread by default."""
-    return True
+    """Whether status lists this thread: sealed and archived threads are hidden unless `status --all`."""
+    return bool(getattr(getattr(ctx, "args", None), "all", False)) or lifecycle.visible(ctx, slug)
 
 
 def consistency_snapshot(hub: Path, events=None):
@@ -965,11 +968,14 @@ def cmd_status(a):
                                    caps["soft_ratio"])
             except (OSError, RmemError) as exc:
                 share = "unreadable: " + clipped(exc, 120)
-            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 220)} · {share}")
+            state = lifecycle.state_of(ctx, thread.stem)
+            out.add(f"- {clipped(thread.stem, 80)}: {clipped(describe_owner(ctx, thread.stem), 220)} · {share}"
+                    + ("" if state == "active" else f" · {state}"))
         if len(listed) > 40:
             out.add(f"[thread list truncated: {len(listed)} total; select --thread]")
         if len(listed) < len(threads):
-            out.add(f"[{len(threads) - len(listed)} thread(s) hidden by lifecycle state; --thread SLUG still shows one]")
+            out.add(f"[{len(threads) - len(listed)} sealed or archived thread(s) hidden; "
+                    "`rmem status --all` lists them and --thread SLUG shows one]")
         recent, unfinished = deque(maxlen=a.n), {}
         for event in events:
             if event["kind"] == "run_started" and event.get("run_id"):
@@ -1609,9 +1615,11 @@ KIT_FILES = ("README.md", "AGENTS.md", "CLAUDE.md", "BOOTSTRAP.md", "SKILL.md",
              "findings/README.md", "RECORDS.md", "RECORD_TEMPLATE.json", "HIGHLIGHTS.md",
              "HIGHLIGHT_TEMPLATE.json", "CONSISTENCY.md", "INDEXED_READING.md",
              "CONTEXT_INDEX_TEMPLATE.json", "CONFIG.md", "HUB_CONFIG_TEMPLATE.json", "VERSION",
-             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md")
+             ".gitattributes", ".gitignore", ".rgignore", "bin/plugins/README.md",
+             "LIFECYCLE.md")
 KIT_HELPERS = ("research_records.py", "research_highlights.py", "artifact_routes.py",
-               "research_consistency.py", "context_reader.py", "rmem_config.py")
+               "research_consistency.py", "context_reader.py", "rmem_config.py",
+               "research_lifecycle.py")
 # Anchored so that runs/ or claims/ deeper in a project tree stay visible to Git.
 IGNORE_RULES = (("runs/", "/runs/"), ("claims/", "/claims/"), (".rmem.lock", "/.rmem.lock"),
                 (None, "__pycache__/"))
@@ -1909,6 +1917,7 @@ def build_parser():
     p = commands.add_parser("status", help="bounded current state, ownership, and recent events")
     p.add_argument("-n", type=count, default=8)
     p.add_argument("--thread", type=identifier)
+    p.add_argument("--all", action="store_true", help="also list sealed and archived threads")
     p.set_defaults(fn=cmd_status)
     p = commands.add_parser("recent", help="bounded, streaming ledger query")
     p.add_argument("-n", type=count, default=20)
