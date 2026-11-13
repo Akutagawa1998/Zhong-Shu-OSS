@@ -7,7 +7,7 @@ machines can share one hub: each session has an identity, threads are held by
 leases, requests and lessons pass between sessions, and `rmem resume` gives a
 bounded card to read after a compaction or a fork.
 
-The reusable package is [`rmem-kit/`](rmem-kit/README.md) (version 0.4.0): a
+The reusable package is [`rmem-kit/`](rmem-kit/README.md) (version 0.4.1): a
 Python standard-library CLI, a [skill entry point](rmem-kit/SKILL.md), and empty
 project templates. Project memory belongs in the project that uses the kit.
 
@@ -16,7 +16,6 @@ Zhong-Shu/                       reusable source repository
   rmem-kit/                     kit + skill + empty templates
   tests/                        isolated CLI regression tests
   docs/                         design notes and per-area change notes
-  reports/                      audits and lessons, not installed into projects
 
 YourResearchProject/            created later, in the target project
   .rmem                         pointer to .research-memory
@@ -49,10 +48,9 @@ python3 bin/rmem link ..
 python3 bin/rmem status
 ```
 
-`init` copies the reusable kit, never this repository's reports. It does not move
-your research, start agents, enable automation, or create a Git repository.
-Keep each project's memory separate. Reuse the kit across projects, not its
-leases, permissions, job IDs, or conclusions.
+`init` copies the kit and creates an empty project hub. Keep each project's
+memory in a private workspace. A hub can record local paths, hostnames,
+conversation IDs, experiment logs and other project data.
 
 ## Upgrade an installed hub
 
@@ -65,14 +63,12 @@ changed locally (conflicts). Add `--apply` (with `--session`) to make the change
 then relink each project so its instruction block is current. Project data is
 never touched. See [UPGRADE.md](rmem-kit/UPGRADE.md).
 
-## Reports
+## Security and privacy
 
-- [Lessons from running the pilot project on the kit](reports/pilot-lessons-20261014/REPORT.md)
-  (2026-10-14): twelve design-level pitfalls with evidence, and the plan that
-  became 0.4.0. Remaining items are in [BACKLOG.md](BACKLOG.md).
-- [Requirement and code audit](reports/rmem-audit.md) and the
-  [pilot project takeover assessment](reports/pilot-readiness.md) (2026-09-17),
-  and the [pilot project hub installation](reports/hub-setup-20260918/README.md).
+Run installed CLIs and project plugins only from sources you trust. Plugins
+require an explicit opt-in for each hub. Review the files and Git history before
+sharing a hub or any artifact derived from it. See the [security policy](SECURITY.md)
+and [plugin setup](rmem-kit/bin/plugins/README.md).
 
 ## Development
 
@@ -85,3 +81,14 @@ The kit does not implement a distributed lock service, a scheduler, or automatic
 model-context compaction; it provides bounded reads, a recovery protocol and
 cooperative ownership. Scientific conclusions still require evidence review.
 Design contracts for 0.4.0 are in [docs/design-0.4.0.md](docs/design-0.4.0.md).
+
+## Project history
+
+Development started in September 2026. This repository preserves five
+reconstructed development milestones from `v0.2.0` through `v0.4.0` under
+`history/` tags. The snapshots retain the original author dates and contain
+the reusable kit and tests. For new installations, use `v0.4.1` or later.
+
+## License
+
+[MIT](LICENSE).

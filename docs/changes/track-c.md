@@ -70,8 +70,7 @@
   confirms the rebuilt prefix against the full SHA-256. `highlight restore`
   rebuilds `ledger-prefix.jsonl` from the live ledger and fails with an explanation
   when the live ledger no longer contains the captured events. The 16 MiB ledger
-  limit no longer applies. On the pilot project ledger (3,500 lines) a first v2
-  highlight is 177 KB and the next one 2 KB, where a copy was 4 MB.
+  limit no longer applies.
 - `highlight create --freeze-ledger` keeps the 0.3 format (copied prefix, at most
   16 MiB). Version 1 highlights list, show, verify and restore as before. Kits
   before 0.4.0 cannot read version 2 manifests.

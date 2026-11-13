@@ -4,3 +4,8 @@ __pycache__/
 .coverage*
 htmlcov/
 .pytest_cache/
+/reports/
+/.research-memory/
+/.rmem
+/.env
+/.env.*

@@ -1,10 +1,11 @@
 # Zhong-Shu development
 
 This repository develops a reusable research memory kit. `rmem-kit/STATE.md`,
-`ledger.jsonl`, `MAP.md`, and its empty runtime folders are distribution templates,
-not the active state of Zhong-Shu or the pilot project. Keep them project-neutral.
+`ledger.jsonl`, `MAP.md`, and its empty runtime folders are project-neutral
+distribution templates.
 
-- Put project-specific audits in `reports/`, never in installed templates.
+- Keep project audits, transcripts, run receipts and workspaces in private
+  storage. Use synthetic records for public examples and tests.
 - Exercise mutations only in disposable hubs during tests. Do not link or import
   external research folders while developing the kit unless the user requests it.
 - Keep the CLI Python standard-library only and run `python3 -m unittest discover
@@ -29,10 +30,8 @@ not the active state of Zhong-Shu or the pilot project. Keep them project-neutra
   under them. Keep normal spaces and explain abbreviations; do not compress prose to
   pass a size check. A reader's unindexed-path refusal is not OS isolation.
 
-- Change the kit first and upgrade hubs with `rmem upgrade`; never patch an
-  installed hub's `bin/` (that is how the pilot project copy drifted from 0.3.1).
-  Project-specific code belongs in a hub's `bin/plugins/`, settings in its
-  `hub-config.json`.
+- Change the kit first and upgrade hubs with `rmem upgrade`. Put project-specific
+  code in a hub's `bin/plugins/` and settings in its `hub-config.json`.
 - A new feature is a module in `rmem-kit/bin/` registered in `FEATURE_MODULES`
   (see `rmem-kit/bin/plugins/README.md` for the hooks). List every new kit file in
   `KIT_FILES`/`KIT_HELPERS`, which must stay tuple literals because `upgrade`

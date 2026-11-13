@@ -45,7 +45,7 @@
 - `status` prints a one-line STATE budget and each thread's share of its cap
   (marked at or above the soft ratio), shows the kit version, and gives
   `status --thread` its own output budget so a long STATE no longer cuts the
-  selected thread (port of the pilot project).
+  selected thread.
 - Times are shown in the display zone with the zone name, for example
   `2026-10-14 01:34 PDT`. Ledger lines show `#sequence` and `s=session`:
   `2026-10-14 01:34 PDT #42 | codex s=session-id | exp | ...`.

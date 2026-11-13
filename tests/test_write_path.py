@@ -127,6 +127,7 @@ class WritePathTests(unittest.TestCase):
         self.call("log", "--thread", "alpha", "--note-file", body, ok=False)
         self.assertFalse((self.hub / "notes").exists())
         (self.hub / "bin/plugins/reject.py").write_text(REJECT_AT_APPEND)
+        self.env["RMEM_TRUSTED_PLUGIN_HUB"] = str(self.hub)
         refused = self.call("log", "--note", "reject at append", "--note-file", body, ok=False).stderr
         self.assertIn("refused by the test plugin", refused)
         self.assertEqual((self.hub / "ledger.jsonl").read_bytes(), before)
@@ -136,9 +137,10 @@ class WritePathTests(unittest.TestCase):
     def test_secret_looking_text_is_refused_before_it_reaches_the_ledger(self):
         self.call("claim", "alpha")
         hf = "hf_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        assignment_value = "0123456789" + "abcdef" + "0123"
         cases = [("capture", "--id", "E5", "--thread", "alpha", "--host", "torch", "--",
                   "ssh", "torch", f"HF_TOKEN={hf} sbatch up.sh"),
-                 ("capture", "--id", "E6", "--thread", "alpha", "--cmd", "export WANDB_API_KEY=" + "0123456789" + "abcdef" + "0123"),
+                 ("capture", "--id", "E6", "--thread", "alpha", "--cmd", f"export WANDB_API_KEY={assignment_value}"),
                  ("log", "--note", "token ghp_" + "a1" * 15),
                  ("log", "--id", "E7", "--set", "api_key=sk-ant-" + "x9" * 12),
                  ("note", "remember sk-proj-" + "Q7" * 12)]
@@ -148,7 +150,7 @@ class WritePathTests(unittest.TestCase):
                 refused = self.call(*args, ok=False).stderr
                 self.assertIn("looks like a key, token or password", refused)
                 self.assertNotIn(hf, refused)
-                self.assertNotIn(("0123456789" + "abcdef" + "0123"), refused)
+                self.assertNotIn(assignment_value, refused)
         self.assertEqual((self.hub / "ledger.jsonl").read_bytes(), before)
         self.assertEqual(list((self.hub / "journal").glob("*.md")), [])
         self.call("log", "--note", "a reference to $HF_TOKEN is fine; so is max_new_tokens=512")

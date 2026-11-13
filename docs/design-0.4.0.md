@@ -6,9 +6,7 @@ after integration changed two contracts: derived sessions use the full harness I
 (`claude-<ID>`, `codex-<ID>`), and the `recent` event filter is `--from-session`
 so that `--session` always means the caller.
 
-Source of the requirements: `reports/pilot-lessons-20261014/REPORT.md`
-(pitfalls PF-01…PF-12, plan items P0-1…P1-9). This file fixes the contracts
-that let four tracks work in parallel. Read it before changing code.
+This file records the contracts for the four implementation tracks.
 
 ## Ground rules
 
@@ -26,8 +24,7 @@ that let four tracks work in parallel. Read it before changing code.
   ledger.
 - Human-facing text: plain English, normal spaces, no shorthand. Error messages
   say what to do next.
-- Tests run on a Linux server, never on the Mac:
-  `$SCRATCH/bin/test145.sh <tree> [-- <command>]` (default: the full suite).
+- Run the suite with `python3 -m unittest discover -s tests -v`.
 - Each track records its user-facing changes in `docs/changes/<track>.md`
   (Keep a Changelog style bullets). The integrator writes `CHANGELOG.md`.
 
@@ -123,7 +120,7 @@ append; track A only touches it through `authorize_thread_write`).
 
 | Track | Plan items | Owns (new) | May edit in core |
 |---|---|---|---|
-| Foundation | P0-1 (VERSION, manifest, `version`), P0-2 (chars, config caps, soft warnings, `status --thread` budget = port of the pilot project), P0-3 (read-only lock, `doctor`), P0-6 (`/runs/`, `.rgignore`, time display, UTC journal names), global `--agent/--session` after the subcommand, did-you-mean, registry, `rmem_config.py` | `rmem_config.py`, `CONFIG.md`, `VERSION`, `HUB_CONFIG_TEMPLATE.json`, `.rgignore` template, `tests/test_foundation.py` | everything (it lands first) |
+| Foundation | P0-1 (VERSION, manifest, `version`), P0-2 (chars, config caps, soft warnings, `status --thread` budget), P0-3 (read-only lock, `doctor`), P0-6 (`/runs/`, `.rgignore`, time display, UTC journal names), global `--agent/--session` after the subcommand, did-you-mean, registry, `rmem_config.py` | `rmem_config.py`, `CONFIG.md`, `VERSION`, `HUB_CONFIG_TEMPLATE.json`, `.rgignore` template, `tests/test_foundation.py` | everything (it lands first) |
 | A — identity and handoff | P1-6 session identity, P1-3 leases, P1-2 requests and lessons, P1-1 resume/pending/checkpoint/hooks | `research_identity.py`, `research_handoff.py`, `HANDOFF.md`, tests `test_identity.py`, `test_leases.py`, `test_handoff.py` | `actor`, `append_locked` (identity fields), claim/release, `authorize_thread_write`, `describe_owner`, stale-claim part of check, `research_consistency.py`, AGENTS.md concurrency/handoff sections |
 | B — read and write path | P0-4 bounded queries, P0-5 rest (note files, validation before lock), P1-9 provenance fields and `capture` | `research_queries.py` (if useful), tests `test_queries.py`, `test_write_path.py` | `cmd_recent`, `cmd_show`, `cmd_catalog`, `research_records.py`, `build_log_event`, `provenance`, log/recent/show/catalog parsers, RECORDS.md |
 | C — Git and storage | P1-4 embedded Git (`sync --embedded --per-event`, `link --canonical`, ledger checks, `repair --conflict-markers`, `guard`), P1-5 highlights without a full ledger copy (+ `highlight index`) | `research_git.py`, `GIT.md`, tests `test_git_embedded.py`, highlight tests | `cmd_sync`, `cmd_link`, `research_highlights.py`, HIGHLIGHTS.md, CONSISTENCY.md (Git part) |

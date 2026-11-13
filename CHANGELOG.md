@@ -1,9 +1,14 @@
+## [0.4.1] - 2026-11-12
+
+- Check staged additions and modifications for common credential patterns in both
+  sync modes. Refused standalone syncs preserve the caller's Git index.
+- Require `RMEM_TRUSTED_PLUGIN_HUB` to match the hub before loading project Python
+  plugins. Git guard hooks continue to disable plugins.
+- Add an MIT license, a security policy and Linux and macOS CI.
+
 ## [0.4.0] - 2026-10-14
 
-Driven by four weeks of daily use as the shared hub of the pilot project (Claude Code
-and Codex, several terminals and machines). The pitfalls and the plan are in
-[reports/pilot-lessons-20261014](reports/pilot-lessons-20261014/REPORT.md);
-per-area details are in [docs/changes/](docs/changes/).
+Per-area details are in [docs/changes/](docs/changes/).
 
 ### Features
 - **Configuration and versions.** Optional `hub-config.json` (caps, display time
@@ -143,19 +148,15 @@ per-area details are in [docs/changes/](docs/changes/).
 ### Features
 - Recover the ignored claim directory after a Git clone or bundle restore; keep
   strict validation of missing research memory. Add a clone-recovery regression.
-- Deploy a separate pilot project hub with shared workspace entries, selected
-  provenance snapshots, original-history indexes and a reviewed recovery bundle.
 
 ### Design Rationale
 - Git does not preserve empty runtime directories. Restore ephemeral claims
   without copying ownership or silently reconstructing missing research evidence.
-- Keep project memory in the pilot project and the reusable kit project-neutral.
+- Keep project memory in its own hub and the reusable kit project-neutral.
 
 ### Notes & Caveats
 - Validate a disposable restore, not only bundle integrity. Restored copies must
   not become concurrent writable authorities.
-- Local CLI handoff and source recovery were tested; live Codex/Claude app sessions,
-  remote experiments and automated research were not started by this deployment.
 
 ## [0.2.0] - 2026-09-17
 
@@ -163,7 +164,6 @@ per-area details are in [docs/changes/](docs/changes/).
 - Package the kit with a skill entry point and explicit project initialization.
 - Harden session ownership, file boundaries, run capture, evidence imports, and
   bounded context reads; add isolated regression tests.
-- Add the dialogue requirement audit and a separate pilot project migration assessment.
 
 ### Design Rationale
 - Store durable project memory inside the consuming repository by default; retain
