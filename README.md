@@ -84,10 +84,14 @@ Design contracts for 0.4.0 are in [docs/design-0.4.0.md](docs/design-0.4.0.md).
 
 ## Project history
 
-Development started in September 2026. This repository preserves five
-reconstructed development milestones from `v0.2.0` through `v0.4.0` under
-`history/` tags. The snapshots retain the original author dates and contain
-the reusable kit and tests. For new installations, use `v0.4.1` or later.
+Development started in September 2026. The commits before `v0.4.1` are the
+development history, restored on 2026-12-06. The September commits were
+reconstructed on 2026-10-14 from archived files, session records and hash
+receipts, as their messages state; the October commits were made at the time.
+Private project reports, a design transcript, local paths and the name of the
+pilot project were removed from every commit, so early files differ slightly
+from the files used then. `history/` tags mark the releases from `v0.2.0`
+through `v0.4.0`. For new installations, use `v0.4.1` or later.
 
 ## License
 
